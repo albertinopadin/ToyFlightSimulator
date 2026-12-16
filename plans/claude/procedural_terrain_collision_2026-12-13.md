@@ -5,7 +5,7 @@
 (rules 1, 2, 4 and 5 and its "Limit" paragraph) and section 2.2 step 8. The terrain it collides
 with is the one built by `plans/claude/procedural_terrain_generation_2026-11-22.md`
 (Milestones 2 to 4: the bake, the height texture and `TerrainObject.follow`).
-**Status:** draft
+**Status:** in progress (Milestones 1 and 2 landed)
 **Related plans:** `plans/claude/procedural_terrain_generation_2026-11-22.md` (it lists ground
 contact under "Not in scope" and names this as the later plan);
 `plans/claude/compound_rigid_bodies_implementation_plan_simplified.md` (the narrow phase, the
@@ -23,6 +23,43 @@ plane path and the gear struts that this plan extends).
 
 ## Changelog
 
+- **2026-12-16** — Milestones 1 and 2 landed (409bc27), written by the owner and reviewed by
+  the agent. The review found one defect: in the box case of `shapeVsTerrain` the corner depths
+  were compared with "equal to", not "deeper than", so a box kept its first touching corner
+  (in `boxReportsItsDeepestCorner`: depth 1.07864 at z = 53 instead of 1.86310 at z = 47). The
+  owner approved the one-line fix. The agent added comments, the two test files and a paragraph
+  in `.claude/rules/physics.md`. The milestones now match the code: `surfaceUnder(worldX:worldZ:)`
+  is the method's name (it was `surface(underWorldX:worldZ:)`; Milestones 3 and 4 are renamed
+  too), the two initializers share one private initializer, the file has no import line, and
+  `triangleSurface` takes `height01` before `height10`. The world tests use `.HeckerVerlet`;
+  the plan had not named the solver, and its measured values are reproduced with that one only
+  (0.9933 m at rest; `.NaiveEuler` gives 0.9991 m). Three tests were added to Milestone 2's
+  twelve. Run: the package under "Verification commands" (23 tests pass; with the "equal to"
+  comparison only the box test fails; of 21 one-line changes to the code, 20 failed at least
+  one test, and the 21st, an exclusive contact gate, fails `touchingIsAContact`, which was
+  added for it); the whole macOS suite, one test at a time, in a private DerivedData folder
+  (635 Swift Testing tests in 82 suites and 20 XCTest tests, no failure; before the fix, the
+  box test alone failed); the iOS build. Not run: tvOS (the scheme does not build), and the
+  app, which these milestones do not change.
+- **2026-12-16** — Two clarifications from the owner's implementation of Milestones 1 and 2; no
+  expected value changed. (1) `signFromBit`, which `shapeVsTerrain` called without a definition,
+  is now defined above it (a bit of 0 gives −1, a bit of 1 gives +1), with a note on where to
+  write it, and `boxReportsItsDeepestCorner` says why the mapping matters. (2) The four sample
+  reads in `surface` are unchanged, because they were correct, but now carry a comment that
+  says which neighbour each one is: the first implementation read `height10_m` and `height01_m`
+  from each other's index. The worked example now gives its grid by array element (104 in
+  element 2, 103 in element 6) and `workedExampleCell` names each corner, because a test grid
+  built with the same misreading hides the mistake. `workedExampleSurface`,
+  `surfaceEqualsTheBakeAtEverySample` and the first row of Pitfalls now say which tests catch
+  the exchange; the row named `splitFollowsThePatchQuadrant` and `workedExampleCell`, and
+  neither calls `surface`. Re-checked with scratch scripts (inputs under "Verification
+  commands"). With the reads exchanged: the worked example gives 101.7 and normal
+  (−0.02998, 0.99935, 0.01999), or 102.2 again when elements 2 and 6 of the grid are exchanged
+  too; the box test gives depth 5.98; 256 of the bake's 16,641 samples differ, by up to
+  59.46 m. With the plan's reads: 102.2 and (−0.03995, 0.99875, 0.02996); no sample of the bake
+  differs; the box test gives depth 1.86310 at (131.6346, 6.3269, 47), or at z = 53 with the
+  mapping of `signFromBit` reversed. Not run: the test suite. Nothing in the source was
+  changed.
 - **2026-12-13** — The split measurement was saved in the repo at the owner's request, as
   `debugging/claude/terrain_tessellator_split_2026-12-13.swift` (owner decision 6, now closed).
   The saved file also compares every cell with the rule and exits with status 1 when a cell
@@ -152,7 +189,9 @@ test against that triangle's plane. The idea of matching the drawn triangles is 
 One patch: 5 × 5 samples, 100 m apart, so the terrain is 400 m on a side. The terrain node is
 stored at (1000, −30, 2000) m. Every sample is 100 m except the four around the cell in column 1,
 row 0: `height00` = 100, `height10` = 104, `height01` = 103, `height11` = 101 (the corner heights
-of research worked example 7). A sphere of radius 2 m has its centre at (970, 73.9, 1820) m.
+of research worked example 7). In the array, where a sample is element row × 5 + column, these
+are elements 1, 2, 6 and 7: element 2 (row 0, column 2) is 104 and element 6 (row 1, column 1)
+is 103. A sphere of radius 2 m has its centre at (970, 73.9, 1820) m.
 
 Step 1, terrain-local position: (970 − 1000, 1820 − 2000) = (−30, −180) m.
 Step 2, sample coordinates: half the side is 200 m, so x gives (−30 + 200) / 100 = 1.7 and z
@@ -410,10 +449,28 @@ named so that they can be found while it lasts.
   plan's pseudocode; the gear rig of `GearSuspensionWorldTests` (mass 30,000 kg, inertia
   (390,000, 440,000, 80,000) kg·m²). Each test below states its own inputs.
 - **Worked example**: an independent Python calculation from the formulas in "The steps".
+- **Sign mapping and read order** (2026-12-16,
+  `/private/tmp/claude-501/s/184923967221/scratchpad/signbit/`): the repo's
+  `TerrainHeightField.swift` as first written (uncommitted) and a copy whose two reads in
+  `surface` are the ones in this plan, each compiled with `swiftc -O`; the worked example's grid
+  at local (−30, −180); the valley and the box of `boxReportsItsDeepestCorner`, with a point
+  probe written from `probeVsTerrain`'s pseudocode, once with each mapping of `signFromBit`.
+  A second folder, `…/scratchpad/signbit2/`, adds the real `ProceduralTerrain.swift`: the
+  worked example's grid with 104 and 103 in elements 2 and 6 and then in elements 6 and 2, and
+  the scene's bake (129 per side, first index −64, default parameters) queried at the local
+  position of every sample, for both versions of `surface`.
+- **Landing of Milestones 1 and 2** (2026-12-16, `…/scratchpad/physpkg/` and `…/scratchpad/gate/`
+  in the same session folder): a SwiftPM package named `ToyFlightSimulator` holding copies of
+  the 21 files under `Physics/World`, `Collision`, `CollisionResponse`, `Solver`, `BroadPhase`
+  and `Vehicle`, of `AttitudeRateController.swift`, `ControlInput.swift`,
+  `Float3+Extensions.swift` and `ProceduralTerrain.swift`, with a stub file, and the two real
+  test files with `TestTags.swift`, `ApproxEqual.swift` and `SeededRandom.swift`; `mutate.py`
+  there applies 21 one-line changes to the copies and runs `swift test` after each. The gate
+  is the three commands above with `-derivedDataPath` set to a private folder.
 
 ## Milestones
 
-### Milestone 1 — The height of the drawn ground under a point
+### Milestone 1 — The height of the drawn ground under a point ✅ (landed 2026-12-16, 409bc27)
 
 - **Learning objective:** turn a grid of samples into a surface you can query: cell, split,
   triangle, height, normal. See why the split matters by computing both.
@@ -422,8 +479,11 @@ named so that they can be found while it lasts.
   a sample coordinate that this milestone repeats on the CPU).
 - **Engine integration points:** one new file,
   `ToyFlightSimulator Shared/Physics/Collision/TerrainHeightField.swift`, holding
-  `enum TerrainHeightField` with one constant and three static functions. Imports `simd` only.
-  Nothing calls it yet. The constant `cellsPerPatchEdge` is 4 and must equal
+  `enum TerrainHeightField` with one constant and three static functions. It has no import
+  line: `simd` reaches every Swift file through the bridging header `TFSCommon.h`, as in
+  `BasicRigidBodies.swift`. In the code `triangleSurface` takes its labelled arguments in the
+  order `height00`, `height01`, `height10`, `height11`; the labels carry the meaning, not the
+  order. Nothing calls it yet. The constant `cellsPerPatchEdge` is 4 and must equal
   `TerrainObject.cellsPerPatchEdgeAtLowestTessellation`; say so in its comment, with the reason
   it is repeated (Physics does not import a `GameObject` type).
 - **Algorithm:**
@@ -496,12 +556,15 @@ function surface(heightSamples, samplesPerSide, sampleSpacing_m, localX_m, local
     u = sampleCoordinateX - column
     v = sampleCoordinateZ - row
 
-    // The cell's four samples. One row is samplesPerSide elements long.
+    // The cell's four samples. One row is samplesPerSide elements long, so index + 1 is the
+    // next column (one step along +X) and index + samplesPerSide is the next row (one step
+    // along +Z). The two digits of a corner name are (step along X, step along Z), as in Terms.
+    // They are not (row, column): height10_m is the next column and height01_m the next row.
     indexOfHeight00 = row * samplesPerSide + column
     height00_m = heightSamples[indexOfHeight00]
-    height10_m = heightSamples[indexOfHeight00 + 1]
-    height01_m = heightSamples[indexOfHeight00 + samplesPerSide]
-    height11_m = heightSamples[indexOfHeight00 + samplesPerSide + 1]
+    height10_m = heightSamples[indexOfHeight00 + 1]                     // next column: high x, low z
+    height01_m = heightSamples[indexOfHeight00 + samplesPerSide]        // next row: low x, high z
+    height11_m = heightSamples[indexOfHeight00 + samplesPerSide + 1]    // next column and next row
 
     (height_m, slopeAlongX, slopeAlongZ) = triangleSurface(height00_m, height10_m, height01_m, height11_m,
                                                            u, v,
@@ -514,29 +577,40 @@ function surface(heightSamples, samplesPerSide, sampleSpacing_m, localX_m, local
 
 - **Tests** (Metal-free; new file `ToyFlightSimulatorTests/Physics/TerrainHeightFieldTests.swift`,
   suite `TerrainHeightFieldTests`, tag `.physics`):
-  - [ ] `splitFollowsThePatchQuadrant` — for rows 0 and 1 the four columns give true, true,
+  - [x] `splitFollowsThePatchQuadrant` — for rows 0 and 1 the four columns give true, true,
     false, false; for rows 2 and 3 they give false, false, true, true. Column 4 equals column 0
     and row 6 equals row 2.
-  - [ ] `patchSizeMatchesTheTerrainObject` — `TerrainHeightField.cellsPerPatchEdge ==
+  - [x] `patchSizeMatchesTheTerrainObject` — `TerrainHeightField.cellsPerPatchEdge ==
     TerrainObject.cellsPerPatchEdgeAtLowestTessellation`.
-  - [ ] `workedExampleCell` — corners 100, 104, 103, 101, spacing 100. Split 00–11: 100.5 at
+  - [x] `workedExampleCell` — `height00` 100, `height10` 104, `height01` 103, `height11` 101,
+    spacing 100. Split 00–11: 100.5 at
     (0.5, 0.5); 102.2 at (0.7, 0.2) with slopes (0.04, −0.03); 101.7 at (0.2, 0.7) with slopes
     (−0.02, 0.03). Split 10–01: 103.5 at (0.5, 0.5), 103.4 at (0.7, 0.2) and 102.9 at
     (0.2, 0.7), all three in triangle 00, 10, 01 with slopes (0.04, 0.03); 102.8 at (0.7, 0.6),
     in triangle 10, 11, 01, with slopes (−0.02, −0.03). Tolerance 1e-4.
-  - [ ] `cornersReturnTheSamples` — both splits return h00, h10, h01, h11 at (0, 0), (1, 0),
+  - [x] `cornersReturnTheSamples` — both splits return h00, h10, h01, h11 at (0, 0), (1, 0),
     (0, 1), (1, 1).
-  - [ ] `continuousAcrossTheDiagonal` — on u = v for the 00–11 split and on u + v = 1 for the
+  - [x] `continuousAcrossTheDiagonal` — on u = v for the 00–11 split and on u + v = 1 for the
     other, the two triangles give the same height (compare at u = 0.5 − 1e-4 and 0.5 + 1e-4,
     tolerance 1e-3).
-  - [ ] `workedExampleSurface` — the 5 × 5 grid of the worked example, local (−30, −180):
-    height 102.2, normal (−0.03995, 0.99875, 0.02996), tolerance 1e-4.
-  - [ ] `surfaceEqualsTheBakeAtEverySample` — the scene's bake
+  - [x] `workedExampleSurface` — the 5 × 5 grid of the worked example, local (−30, −180):
+    height 102.2, normal (−0.03995, 0.99875, 0.02996), tolerance 1e-4. Build the grid by array
+    element, as the worked example gives it: 104 in element 2 and 103 in element 6. The test
+    then fails when `surface` reads `height10_m` and `height01_m` from each other's index: the
+    result is 101.7 and (−0.02998, 0.99935, 0.01999). A grid with those two elements exchanged
+    as well hides the mistake: the two exchanges cancel and the result is 102.2 again.
+    `workedExampleCell` passes in either case, because it calls `triangleSurface` and never
+    `surface`.
+  - [x] `surfaceEqualsTheBakeAtEverySample` — the scene's bake
     (`ProceduralTerrain.bakeHeightSamples`, first index −64, 129 per side, spacing 100): at the
     local position of every sample, `surface` returns that sample within 1e-3 m. The middle
-    sample, local (0, 0), is −172.99075.
-  - [ ] `outsideTheGridIsNothing` — on the same bake: local x of 6400 gives a value and
-    6400.001 gives nothing; −6400 gives a value and −6400.001 nothing; NaN gives nothing.
+    sample, local (0, 0), is −172.99075. No grid is written by hand here, so this test catches
+    exchanged reads of `height10_m` and `height01_m` however the corners are named: 256 of the
+    16,641 samples then differ, all of them in the last column or the last row (where the
+    fraction is 1 and the answer comes from a neighbour sample), by up to 59.46 m.
+  - [x] `outsideTheGridIsNothing` — on the same bake: local x of 6400 gives a value and
+    6400.001 gives nothing; −6400 gives a value and −6400.001 nothing; NaN gives nothing. The
+    code's test checks the same four values along z, and that infinity gives nothing.
 - **Observable completion criteria:** the eight tests pass. No change in the app.
 - **Edge cases and expected results:**
   - A point exactly on a sample → that sample's height. The normal is the one of the cell with
@@ -547,7 +621,7 @@ function surface(heightSamples, samplesPerSide, sampleSpacing_m, localX_m, local
   - NaN or infinity → nothing, with no trap.
   - A grid with fewer than 2 samples per side → not handled; the body in Milestone 2 checks it.
 
-### Milestone 2 — A terrain body, and contacts against it
+### Milestone 2 — A terrain body, and contacts against it ✅ (landed 2026-12-16, 409bc27)
 
 - **Learning objective:** how a static body without collider shapes enters the broad phase and
   the narrow phase, and how one probe test covers three shapes.
@@ -559,11 +633,12 @@ function surface(heightSamples, samplesPerSide, sampleSpacing_m, localX_m, local
     Stored properties: `private(set) var heightSamples: [Float]`, `let samplesPerSide: Int`,
     `let sampleSpacing: Float`, `private(set) var maxSampleHeight: Float`.
     Two initializers, mirroring `PlaneRigidBody`'s: `init(gameObject:heightSamples:samplesPerSide:sampleSpacing:)`
-    and `init(detachedAt:heightSamples:samplesPerSide:sampleSpacing:)`. Both check
-    `samplesPerSide >= 2` and `heightSamples.count == samplesPerSide * samplesPerSide` with
-    `precondition` (the check `makeHeightTexture` makes), then set `isStatic = true`,
-    `shouldApplyGravity = false`, `restitution = 0.3` and `categoryMask = CollisionCategory.world`.
-    `colliders` stays empty.
+    and `init(detachedAt:heightSamples:samplesPerSide:sampleSpacing:)`. In the code both are
+    convenience initializers that call one private initializer, so the checks are written
+    once: it checks `samplesPerSide >= 2` and
+    `heightSamples.count == samplesPerSide * samplesPerSide` with `precondition` (the check
+    `makeHeightTexture` makes), then sets `isStatic = true`, `shouldApplyGravity = false`,
+    `restitution = 0.3` and `categoryMask = CollisionCategory.world`. `colliders` stays empty.
   - `Physics/Collision/NarrowPhase.swift`: add `probeVsTerrain` and `shapeVsTerrain` under a new
     `// MARK: - Shape vs terrain`, after `shapeVsPlane` (which ends at line 154). Edit
     `generateContacts` in two places, described after the pseudocode.
@@ -590,7 +665,7 @@ function getAABB() -> AABB
                 max: (center.x + halfSideLength_m, highestSurfaceHeight_m,          center.z + halfSideLength_m))
 
 // The drawn triangle under a world point: its height there as a world y, and its unit normal.
-function surface(underWorldX worldX_m, worldZ worldZ_m) -> (height_m, normal) or nothing
+function surfaceUnder(worldX worldX_m, worldZ worldZ_m) -> (height_m, normal) or nothing
     center = getPosition()
     local = TerrainHeightField.surface(heightSamples, samplesPerSide, sampleSpacing,
                                        localX_m: worldX_m - center.x, localZ_m: worldZ_m - center.z)
@@ -606,7 +681,7 @@ function surface(underWorldX worldX_m, worldZ worldZ_m) -> (height_m, normal) or
 function probeVsTerrain(center, radius_m, terrain, collider) -> Contact or nothing
     // Cheap reject before any sample is read: wholly above the highest ground.
     if center.y - radius_m > terrain.highestSurfaceHeight_m return nothing
-    ground = terrain.surface(underWorldX: center.x, worldZ: center.z)
+    ground = terrain.surfaceUnder(worldX: center.x, worldZ: center.z)
     if ground is nothing return nothing                              // outside the window
     // The vertical gap times normal.y is the distance to the plane along its normal.
     // Negative when the centre is below the surface.
@@ -616,6 +691,19 @@ function probeVsTerrain(center, radius_m, terrain, collider) -> Contact or nothi
     // The foot of the perpendicular from the centre to the plane, as shapeVsPlane's sphere case.
     return Contact(normal: ground.normal, depth: depth_m,
                    point: center - ground.normal * distanceToPlane_m, collider: collider)
+
+// Which side of a box a corner is on along one axis: -1 is the low side, +1 the high side.
+// cornerIndex numbers the eight corners 0 … 7. Written in binary it has three digits (bits),
+// one per axis: bit 0, the lowest digit, is for x, bit 1 for y and bit 2 for z.
+// A bit of 0 means the - side and a bit of 1 the + side. Corner 5 is binary 101: +x, -y, +z.
+function signFromBit(cornerIndex, bitIndex) -> -1 or +1
+    // Moving the digits bitIndex places to the right puts the wanted bit in the lowest place.
+    // It is the same as wholePart(cornerIndex / 2^bitIndex).
+    shiftedCornerIndex = cornerIndex shifted right by bitIndex places
+    // A whole number is even exactly when its lowest bit is 0.
+    if shiftedCornerIndex is even
+        return -1
+    return +1
 
 // Appends the contacts of one collider against the terrain: none, one, or two.
 function shapeVsTerrain(collider, terrain, into contacts)
@@ -645,6 +733,12 @@ function shapeVsTerrain(collider, terrain, into contacts)
   Write the capsule's two probes as two calls. A loop over an array literal of the two centres
   allocates on every substep.
 
+  `signFromBit` is not a library function; write it. Make it a function nested in the `box`
+  case, above the loop, as `axisSign` is nested in the `box` case of `shapeVsPlane` (the helper
+  is this plan's design; the nesting follows the codebase). It returns a Float. In Swift the
+  shift is the `>>` operator, and "is even" is `& 1` (keep only the lowest bit) compared with 0.
+  The mapping must be 0 → −1 and 1 → +1, because `boxReportsItsDeepestCorner` depends on it.
+
   The two edits to `generateContacts`:
 
 ```pseudocode
@@ -670,54 +764,71 @@ if b is a TerrainRigidBody, call it terrain
 ```
 
 - **Tests** (Metal-free; new file `ToyFlightSimulatorTests/Physics/TerrainCollisionTests.swift`,
-  suite `TerrainCollisionTests`, tag `.physics`; every body is built with `detachedAt:`):
-  - [ ] `workedExampleContact` — the worked example's grid in a `TerrainRigidBody` at
+  suite `TerrainCollisionTests`, tag `.physics`; every body is built with `detachedAt:`). The
+  tests that step a world build it with `updateType: .HeckerVerlet`, the solver the scenes
+  use. The measured values below are for that solver: with `.NaiveEuler` a sphere rests at
+  0.9991 m, not 0.9933 m, and the deepest sphere on the real terrain reaches 0.194 m:
+  - [x] `workedExampleContact` — the worked example's grid in a `TerrainRigidBody` at
     (1000, −30, 2000) and a `SphereRigidBody` of radius 2 at (970, 73.9, 1820):
     `generateContacts(sphere, terrain)` appends one contact with depth 0.30212, normal
     (−0.03995, 0.99875, 0.02996), point (970.0678, 72.2042, 1819.9491). Tolerance 1e-3.
-  - [ ] `boxOfTheWindow` — the same body: `getAABB()` is min (800, −1e18, 1800), max
+  - [x] `boxOfTheWindow` — the same body: `getAABB()` is min (800, −1e18, 1800), max
     (1200, 74, 2200). 74 is −30 + 104.
-  - [ ] `aSphereAboveTheGroundMakesNoContact` — the same sphere 0.4 m higher (74.3) → nothing.
-  - [ ] `terrainAsFirstBodyFlipsTheNormal` — `generateContacts(terrain, sphere)` → the same
+  - [x] `aSphereAboveTheGroundMakesNoContact` — the same sphere 0.4 m higher (74.3) → nothing.
+  - [x] `terrainAsFirstBodyFlipsTheNormal` — `generateContacts(terrain, sphere)` → the same
     depth and point, normal negated.
-  - [ ] `aPlaneAndATerrainMakeNoContactAndReturn` — `generateContacts(plane, terrain)` and
-    `(terrain, plane)` return nothing (and return at all).
-  - [ ] `capsuleAcrossAValleyRestsOnBothSides` — 3 × 3 samples, spacing 100, heights 20, 0, 20
+  - [x] `aPlaneAndATerrainMakeNoContactAndReturn` — `generateContacts(plane, terrain)` and
+    `(terrain, plane)` return nothing (and return at all). The code's test also checks two
+    terrains.
+  - [x] `capsuleAcrossAValleyRestsOnBothSides` — 3 × 3 samples, spacing 100, heights 20, 0, 20
     by column, body at (100, 0, 100): a valley along x = 100 with sides of slope 0.2. A plain
     `RigidBody` at (100, 2, 50) with one capsule collider of radius 1 and half height 8, turned
     so its axis is along world X (`simd_quatf(angle: -.pi / 2, axis: [0, 0, 1])`). Two contacts,
     both of depth 0.60777, normals (0.19612, 0.98058, 0) and (−0.19612, 0.98058, 0), points
     (91.9231, 1.6154, 50) and (108.0769, 1.6154, 50).
-  - [ ] `boxReportsItsDeepestCorner` — the same valley; a `RigidBody` at (130, 5.5, 50) with one
+  - [x] `boxReportsItsDeepestCorner` — the same valley; a `RigidBody` at (130, 5.5, 50) with one
     box collider of half extents (2, 1, 3): one contact, depth 1.86310, normal
-    (−0.19612, 0.98058, 0), point (131.6346, 6.3269, 47).
-  - [ ] `flatTerrainBehavesLikeAPlane` — a sphere of radius 1, mass 100, restitution 1, dropped
+    (−0.19612, 0.98058, 0), point (131.6346, 6.3269, 47). The corners at z = 47 and z = 53 are
+    equally deep, because the valley does not change along z, and the tie keeps the earlier
+    one: corner 1, binary 001, which is +x, −y, −z. So the point's z also checks `signFromBit`:
+    with −1 and +1 exchanged it is 53.
+  - [x] `flatTerrainBehavesLikeAPlane` — a sphere of radius 1, mass 100, restitution 1, dropped
     from (10, 5, −20). World A: a static `PlaneRigidBody` at the origin with restitution 0.3
     (a plane's default is 1, and the sphere would then bounce for ever). World B: a 9 × 9
     terrain of samples all 50, spacing 100, body at (0, −50, 0), so its surface is at y = 0.
     After 1,200 updates of 1/60 s the two spheres' heights agree within 1e-3 (both 0.9933).
-  - [ ] `sphereSlidesDownASlopeAtGravityTimesSine` — 17 × 17 samples, height
+  - [x] `sphereSlidesDownASlopeAtGravityTimesSine` — 17 × 17 samples, height
     (column − 8) × 100 × 0.2, body at the origin: a plane rising 0.2 per meter along +x (11.31°).
     A sphere of radius 1, mass 100, restitution 1, starts at x 300, z 30, 0.5 m above where it
     would touch. 720 updates of 1/120 s. Speed at 2 s is 3.849 and at 6 s is 11.544 m/s, so
     (speed at 6 s − speed at 2 s) / 4 is 1.9238; expect within 1 % of g × 0.2 / √1.04 =
     1.9239 m/s². The depth below the plane never exceeds 0.05 m (measured 0.0177).
-  - [ ] `nothingEndsBelowTheRealTerrain` — the scene's bake in a body at the origin. With
+  - [x] `nothingEndsBelowTheRealTerrain` — the scene's bake in a body at the origin. With
     `SplitMix64(seed: 2026)`, twenty times in this order: x = `float(in: -3000...3000)`,
     z = the same, radius = `float(in: 0.5...5)`. Each sphere (mass 100, restitution 0.3) starts
     at the surface height under it + radius + 30. 2,400 updates of 1/120 s. After every update
     every sphere's depth (radius − probe distance) is below 0.5 m and below its own radius, so
     no centre is under the surface (measured: at most 0.170 m, and at most 12.4 % of a radius;
     top speed 56 m/s). About 0.3 s in an unoptimized build.
-  - [ ] `aFastBodyIsPushedBackOut` — the same terrain; a sphere of radius 1, mass 100,
+  - [x] `aFastBodyIsPushedBackOut` — the same terrain; a sphere of radius 1, mass 100,
     restitution 0.3, at (500, surface + 50, 500) with velocity (0, −300, 0); 240 updates of
     1/120 s. Its centre is below the surface after no more than 2 of the updates (measured: 1,
-    at a depth of 1.13 m), and after the last update the sphere is clear of the surface.
-  - [ ] `entityOrderDoesNotMatter` — `useBroadPhase = false`; a flat 3 × 3 terrain at y = 0, a
+    at a depth of 1.13 m), and after the last update the sphere is clear of the surface: its
+    depth is negative (measured −134.6 m; it has bounced away at 105 m/s).
+  - [x] `touchingIsAContact` (added at landing) — a flat 3 × 3 terrain at y = 0 and a sphere of
+    radius 1 centred at (10, 1, 10): one contact with depth exactly 0, normal (0, 1, 0), point
+    (10, 0, 10). It pins the inclusive gate; no other test failed with the gate made exclusive.
+  - [x] `aSphereOutsideTheWindowMakesNoContact` (added at landing) — the worked example's
+    terrain and a sphere of radius 2 at (1201, 0, 2000), 1 m beyond the window's edge: nothing.
+  - [x] `replacingTheSamplesReplacesTheSurfaceAndTheBox` (added at landing) — a flat 3 × 3
+    terrain of samples 50 at (0, −50, 0), then `replaceHeightSamples` with 50, 80, 50 by
+    column: `maxSampleHeight` 80, `highestSurfaceHeight` and the top of `getAABB()` 30, the
+    surface 30 at x = 0 and 15 at x = 50 with normal normalize(0.3, 1, 0).
+  - [x] `entityOrderDoesNotMatter` — `useBroadPhase = false`; a flat 3 × 3 terrain at y = 0, a
     static plane at y = −5 and a sphere of radius 1 and mass 10 starting at (10, 3, 10), in the
     orders (terrain, plane, sphere), (plane, terrain, sphere) and (sphere, plane, terrain):
     after 600 updates of 1/60 s the sphere is at 0.9933 ± 1e-3 in all three.
-- **Observable completion criteria:** the twelve tests pass, and the whole suite still passes
+- **Observable completion criteria:** the fifteen tests pass, and the whole suite still passes
   with no golden changed (no existing world contains a terrain body). No change in the app.
 - **Edge cases and expected results:**
   - A probe outside the window → no contact; the body falls.
@@ -790,7 +901,7 @@ if ground.rigidBody exists
 startX_m = 30
 startZ_m = 60
 terrainBody = ground.rigidBody as TerrainRigidBody                   // stop with a message if it is not one
-groundUnderStart = terrainBody.surface(underWorldX: startX_m, worldZ: startZ_m)   // -172.39 m with the default parameters
+groundUnderStart = terrainBody.surfaceUnder(worldX: startX_m, worldZ: startZ_m)   // -172.39 m with the default parameters
 jetX = startX_m
 jetZ = startZ_m
 jetHeight = groundUnderStart.height_m + 15                           // the kinematic jet hovers 15 m up, in view of the ground
@@ -823,7 +934,7 @@ function addDropTestSpheres(terrainBody, aheadOfX startX_m, aheadOfZ startZ_m)
         radius_m = 1 + sphereIndex
         x_m = startX_m + (sphereIndex - 2) * 15                      // 0, 15, 30, 45, 60
         z_m = startZ_m + 60
-        ground = terrainBody.surface(underWorldX: x_m, worldZ: z_m)
+        ground = terrainBody.surfaceUnder(worldX: x_m, worldZ: z_m)
         if ground is nothing continue                                // cannot happen 60 m from the centre
         sphere = engine: Sphere()                                    // the unit sphere has radius 1
         sphere.setScale(radius_m)
@@ -890,7 +1001,7 @@ function addDropTestSpheres(terrainBody, aheadOfX startX_m, aheadOfZ startZ_m)
 // Valid for short rays only: it looks at the triangle under the ray's start and the triangle
 // under the first hit, not at every triangle along the ray.
 function rayVsTerrain(origin, direction, maxDistance_m, terrain) -> RayHit or nothing
-    groundUnderStart = terrain.surface(underWorldX: origin.x, worldZ: origin.z)
+    groundUnderStart = terrain.surfaceUnder(worldX: origin.x, worldZ: origin.z)
     if groundUnderStart is nothing return nothing
     // Pass 1: the plane of the triangle under the start. A point of that plane is straight
     // below the origin at the surface height. rayVsPlane answers nothing for a ray that points
@@ -902,7 +1013,7 @@ function rayVsTerrain(origin, direction, maxDistance_m, terrain) -> RayHit or no
     // Pass 2: the ray may come down over a neighbouring triangle. Look up the triangle under
     // the first hit (no farther than the ray reaches) and intersect with that plane.
     firstHit = origin + direction * min(firstDistance_m, maxDistance_m)
-    groundUnderHit = terrain.surface(underWorldX: firstHit.x, worldZ: firstHit.z)
+    groundUnderHit = terrain.surfaceUnder(worldX: firstHit.x, worldZ: firstHit.z)
     if groundUnderHit is nothing return nothing
     distance_m = rayVsPlane(origin, direction,
                             planePoint: (firstHit.x, groundUnderHit.height_m, firstHit.z),
@@ -1087,7 +1198,7 @@ makeJetAPhysicsAircraft()
 
 | Symptom | Likely cause | How to check |
 |---|---|---|
-| Wheels float or sink by meters in some cells and are exact in others | The split rule is wrong, or `height10_m` and `height01_m` are swapped (index + 1 is the next column, + `samplesPerSide` the next row) | `splitFollowsThePatchQuadrant`, `workedExampleCell`; park at cell centres in two neighbouring quadrants of one patch |
+| Wheels float or sink by meters in some cells and are exact in others | The split rule is wrong, or `height10_m` and `height01_m` are swapped: inside `triangleSurface`, or where `surface` reads them (index + 1 is the next column, + `samplesPerSide` the next row) | `splitFollowsThePatchQuadrant` for the rule; `workedExampleCell` for `triangleSurface`; `workedExampleSurface` (grid built by array element) and `surfaceEqualsTheBakeAtEverySample` for the reads in `surface`, which the other two never call; park at cell centres in two neighbouring quadrants of one patch |
 | Everything is exact on this Mac but off on another GPU or after an OS update | The tessellator's split changed | Run `debugging/claude/terrain_tessellator_split_2026-12-13.swift`; its last line says whether the rule holds |
 | The ground is off only near height 0, next to a patch edge's midpoint | Tessellation factor above 4 there (known mismatch) | Owner decision 3 |
 | The jet falls through the ground after flying 400 m | `follow` did not hand the new samples to the body, or did it after `setPosition` in a later tick | `followHandsTheNewBakeToTheCollisionBody`; the line belongs next to the `heightMap` assignment |
