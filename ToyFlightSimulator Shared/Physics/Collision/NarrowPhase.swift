@@ -19,15 +19,21 @@ enum NarrowPhase {
     /// linear response uses only the deepest; events use all.
     @discardableResult
     static func generateContacts(_ a: RigidBody, _ b: RigidBody, into contacts: inout [Contact]) -> Int? {
-        // Planes are handled at body level: always presented to the shape
-        // tests as the B side, flipped back on exit if the plane arrived as A.
-        if a is PlaneRigidBody {
-            guard !(b is PlaneRigidBody) else { return nil }   // plane/plane: nothing to do
+        // A "ground" body has no collider shapes and is handled at body level: a
+        // plane or a terrain. It is always presented to the shape tests as the B
+        // side, and the contacts are flipped back on exit if it arrived as A.
+        let aIsGround = a is PlaneRigidBody || a is TerrainRigidBody
+        let bIsGround = b is PlaneRigidBody || b is TerrainRigidBody
+        if aIsGround {
+            // Two grounds: nothing to do. Without this check a plane and a terrain
+            // would be handed back to this function with their places exchanged,
+            // for ever.
+            guard !bIsGround else { return nil }
             let firstNew = contacts.count
             guard let deepest = generateContacts(b, a, into: &contacts) else { return nil }
 
             // The recursive call built contacts with the volume body as A;
-            // flip them so the caller's order (A = plane, B = volume) holds.
+            // flip them so the caller's order (A = ground, B = volume) holds.
             // Flipping keeps each index and depth, so `deepest` stays valid.
             for i in firstNew..<contacts.count {
                 contacts[i] = contacts[i].flipped
@@ -45,6 +51,21 @@ enum NarrowPhase {
                 shapeVsPlane(collider, planePoint: planePoint, planeNormal: planeNormal, into: &contacts)
                 for index in before..<contacts.count {
                     noteDeepest(index, in: contacts, deepest: &deepest)
+                }
+            }
+            
+            return deepest
+        }
+        
+        // The plane block above with one call changed: each collider of A against
+        // the triangles of the terrain below it.
+        if let terrain = b as? TerrainRigidBody {
+            var deepest: Int? = nil
+            for collider in a.worldColliders() {
+                let contactsCountBefore = contacts.count
+                shapeVsTerrain(collider: collider, terrain: terrain, into: &contacts)
+                for i in contactsCountBefore..<contacts.count {
+                    noteDeepest(i, in: contacts, deepest: &deepest)
                 }
             }
             
@@ -150,6 +171,109 @@ enum NarrowPhase {
                                         depth: depth,
                                         point: corner,
                                         collider: collider))
+        }
+    }
+    
+    // MARK: - Shape vs Terrain
+    
+    /// One probe: a sphere against the plane of the terrain triangle directly
+    /// below its centre. `radius` may be 0, which makes the probe a point. The
+    /// Contact has the probing body as A and the terrain as B, so its normal
+    /// points up out of the ground.
+    ///
+    /// This treats the ground near the probe as one plane. It is exact while
+    /// the sphere touches only the triangle under its centre, and approximate
+    /// next to an edge between two triangles with different slopes (the plan's
+    /// "Simple version, then optimized version" gives the measured error).
+    static func probeVsTerrain(center: float3, radius: Float, terrain: TerrainRigidBody, collider: WorldCollider) -> Contact? {
+        // Cheap reject before any sample is read: wholly above the highest ground.
+        if center.y - radius > terrain.highestSurfaceHeight { return nil }
+        // nil: the centre is outside the terrain's grid, where there is no ground.
+        guard let ground = terrain.surfaceUnder(worldX: center.x, worldZ: center.z) else { return nil }
+        // The vertical gap times normal.y is the distance to the plane along its
+        // normal. Negative when the centre is below the surface.
+        let distanceToPlane = (center.y - ground.height) * ground.normal.y
+        let depth = radius - distanceToPlane
+        // Inclusive gate, like shapeVsPlane: touching (depth 0) is a contact.
+        // There is no upper limit, so a centre far below the surface still makes
+        // a contact and the response pushes the body back out.
+        if depth < 0 { return nil }
+        // The point is the foot of the perpendicular from the centre to the
+        // plane, as in shapeVsPlane's sphere case.
+        return Contact(normal: ground.normal,
+                       depth: depth,
+                       point: center - ground.normal * distanceToPlane,
+                       collider: collider)
+    }
+    
+    /// Appends the contacts of one collider against the terrain: none, one, or
+    /// two. Every shape is reduced to probes (`probeVsTerrain`): a sphere is one
+    /// probe, a capsule its two end spheres, and a box its eight corners as
+    /// points.
+    ///
+    /// Known limits: a capsule's middle is not tested, so a fuselage lying
+    /// across a ridge rests on its ends only; and a box's faces and edges are
+    /// not tested, only its corners.
+    static func shapeVsTerrain(collider: WorldCollider, terrain: TerrainRigidBody, into contacts: inout [Contact]) {
+        switch collider.shape {
+            case .sphere(let radius):
+                if let contact = probeVsTerrain(center: collider.position,
+                                                radius: radius,
+                                                terrain: terrain,
+                                                collider: collider) {
+                    contacts.append(contact)
+                }
+                
+            case .capsule(let radius, let halfHeight):
+                // The two end spheres, each over its own triangle. columns.1 is
+                // the capsule's axis (local +Y) in the world. Two calls, not a
+                // loop over an array of the two centres: an array literal would
+                // allocate on every substep.
+                let axis = collider.rotation.columns.1
+                if let c1 = probeVsTerrain(center: collider.position - axis * halfHeight,
+                                           radius: radius,
+                                           terrain: terrain,
+                                           collider: collider) {
+                    contacts.append(c1)
+                }
+                if let c2 = probeVsTerrain(center: collider.position + axis * halfHeight,
+                                           radius: radius,
+                                           terrain: terrain,
+                                           collider: collider) {
+                    contacts.append(c2)
+                }
+                
+            case .box(let halfExtents):
+                // Which side of the box a corner is on along one axis: -1 is the
+                // low side, +1 the high side. cornerIndex is 0 ... 7; in binary it
+                // has three bits, one per axis: bit 0 for x, bit 1 for y, bit 2
+                // for z. Shifting right by bitIndex moves the wanted bit to the
+                // lowest place and `& 1` keeps only that bit. Corner 5 is binary
+                // 101: +x, -y, +z.
+                func signFromBit(_ cornerIndex: Int, _ bitIndex: Int) -> Float {
+                    ((cornerIndex >> bitIndex) & 1) == 0 ? -1 : 1
+                }
+                
+                // The eight corners as points (radius 0). Only the deepest becomes
+                // a contact: with all of them, one body pair could hold more
+                // contacts than the response's manifold solver has room for
+                // (ManifoldState.capacity in HeckerCollisionResponse).
+                var deepestContact: Contact? = nil
+                for cornerIndex in 0..<8 {
+                    let corner = collider.position
+                               + collider.rotation.columns.0 * (halfExtents.x * signFromBit(cornerIndex, 0))
+                               + collider.rotation.columns.1 * (halfExtents.y * signFromBit(cornerIndex, 1))
+                               + collider.rotation.columns.2 * (halfExtents.z * signFromBit(cornerIndex, 2))
+                    // Strictly deeper, so a tie keeps the earlier corner. The `!` is
+                    // safe: `||` evaluates its right side only when deepestContact
+                    // is not nil.
+                    if let cornerContact = probeVsTerrain(center: corner, radius: 0, terrain: terrain, collider: collider),
+                       deepestContact == nil || cornerContact.depth > deepestContact!.depth {
+                        deepestContact = cornerContact
+                    }
+                }
+                
+                if let deepestContact { contacts.append(deepestContact) }
         }
     }
     
