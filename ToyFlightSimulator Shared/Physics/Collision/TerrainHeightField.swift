@@ -125,9 +125,10 @@ enum TerrainHeightField {
                         sampleSpacing: Float,
                         localX: Float,
                         localZ: Float) -> (height: Float, normal: float3)? {
-        // The vertex shader's own mapping (readHeightBetweenSamples in Tessellation.metal): a
-        // sample coordinate is 0 at the low edge of the grid and samplesPerSide - 1 at the
-        // far edge.
+        // The same mapping as the terrain's vertex shader. In Tessellation.metal,
+        // tessellation_vertex turns a local position into a sample coordinate and
+        // readHeightBetweenSamples then finds the cell and the fraction. A sample coordinate
+        // is 0 at the low edge of the grid and samplesPerSide - 1 at the far edge.
         let halfSideLength = Float(samplesPerSide - 1) * sampleSpacing / 2
         let sampleCoordX = (localX + halfSideLength) / sampleSpacing
         let sampleCoordZ = (localZ + halfSideLength) / sampleSpacing

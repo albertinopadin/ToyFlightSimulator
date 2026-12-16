@@ -33,7 +33,7 @@ plane path and the gear struts that this plan extends).
   too), the two initializers share one private initializer, the file has no import line, and
   `triangleSurface` takes `height01` before `height10`. The world tests use `.HeckerVerlet`;
   the plan had not named the solver, and its measured values are reproduced with that one only
-  (0.9933 m at rest; `.NaiveEuler` gives 0.9991 m). Three tests were added to Milestone 2's
+  (0.9933 m at rest; `.NaiveEuler` gives 0.9991 m and 0.9968 m). Three tests were added to Milestone 2's
   twelve. Run: the package under "Verification commands" (23 tests pass; with the "equal to"
   comparison only the box test fails; of 21 one-line changes to the code, 20 failed at least
   one test, and the 21st, an exclusive contact gate, fails `touchingIsAContact`, which was
@@ -475,8 +475,9 @@ named so that they can be found while it lasts.
 - **Learning objective:** turn a grid of samples into a surface you can query: cell, split,
   triangle, height, normal. See why the split matters by computing both.
 - **Prerequisites:** the Terms above; `ProceduralTerrain.bakeHeightSamples` (how the array is
-  laid out); `readHeightBetweenSamples` in `Tessellation.metal` (the mapping from a position to
-  a sample coordinate that this milestone repeats on the CPU).
+  laid out); `tessellation_vertex` and `readHeightBetweenSamples` in `Tessellation.metal` (the
+  first maps a position to a sample coordinate, the second finds the cell and the fraction;
+  this milestone repeats both on the CPU).
 - **Engine integration points:** one new file,
   `ToyFlightSimulator Shared/Physics/Collision/TerrainHeightField.swift`, holding
   `enum TerrainHeightField` with one constant and three static functions. It has no import
@@ -766,8 +767,9 @@ if b is a TerrainRigidBody, call it terrain
 - **Tests** (Metal-free; new file `ToyFlightSimulatorTests/Physics/TerrainCollisionTests.swift`,
   suite `TerrainCollisionTests`, tag `.physics`; every body is built with `detachedAt:`). The
   tests that step a world build it with `updateType: .HeckerVerlet`, the solver the scenes
-  use. The measured values below are for that solver: with `.NaiveEuler` a sphere rests at
-  0.9991 m, not 0.9933 m, and the deepest sphere on the real terrain reaches 0.194 m:
+  use. The measured values below are for that solver. With `.NaiveEuler`,
+  `flatTerrainBehavesLikeAPlane` ends at 0.9991 m and `entityOrderDoesNotMatter` at 0.9968 m,
+  not 0.9933 m, and the deepest sphere on the real terrain reaches 0.194 m:
   - [x] `workedExampleContact` — the worked example's grid in a `TerrainRigidBody` at
     (1000, −30, 2000) and a `SphereRigidBody` of radius 2 at (970, 73.9, 1820):
     `generateContacts(sphere, terrain)` appends one contact with depth 0.30212, normal

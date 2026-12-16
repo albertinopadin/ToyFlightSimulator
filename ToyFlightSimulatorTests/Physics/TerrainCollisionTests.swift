@@ -37,7 +37,8 @@ struct TerrainCollisionTests {
 
     /// The solver the world tests step with: the one `FlightboxWithPhysics` uses. The plan's
     /// measured values (a resting height of 0.9933 m on level ground, for one) are for this
-    /// solver. `.NaiveEuler` rests at 0.9991 m.
+    /// solver. With `.NaiveEuler` the same two tests end at 0.9991 m
+    /// (flatTerrainBehavesLikeAPlane) and 0.9968 m (entityOrderDoesNotMatter).
     private static let solver: PhysicsUpdateType = .HeckerVerlet
 
     /// The plan's worked example as a body.
