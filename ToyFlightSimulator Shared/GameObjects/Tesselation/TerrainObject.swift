@@ -63,8 +63,9 @@ final class TerrainObject: GameObject, Tessellatable {
     /// index names a place in the original frame.
     var centerSampleIndexX: Int = 0
     var centerSampleIndexZ: Int = 0
-    /// The baked heights in meters, row by row: the same numbers the height texture holds.
-    /// Empty for the image source. `follow` replaces the array at every recentre.
+    /// The baked heights in meters, row by row: the same numbers the height texture and the
+    /// collision body (`rigidBody`, a `TerrainRigidBody`) hold. Empty for the image source.
+    /// `follow` replaces the array at every recentre and hands the new one to both.
     var heightSamples: [Float] = []
 
     static func createControlPoints(patches: (horizontal: Int, vertical: Int),
@@ -148,8 +149,14 @@ final class TerrainObject: GameObject, Tessellatable {
     /// is therefore scale 1 and offset 0, and the colour thresholds are in meters: grass below
     /// -50 m, snow from 200 m up, rock between.
     ///
+    /// The returned object also carries its collision body, a `TerrainRigidBody` made from the
+    /// same samples as the texture, so that bodies stand on the ground that is drawn. A scene
+    /// that wants collisions adds `rigidBody` to its physics world. The image source gets no
+    /// body: its heights are not meters on the CPU.
+    ///
     /// Do not scale or rotate the returned object. A scale would multiply the heights, and on
-    /// a tilted terrain the height is no longer a function of world x and z.
+    /// a tilted terrain the height is no longer a function of world x and z. The collision body
+    /// reads only the node's position, so it would not follow either change.
     static func makeProceduralTerrain(params: ProceduralTerrainParameters, sideLength: Float) -> TerrainObject {
         let samplesPerSide = Self.proceduralSamplesPerSide
         let sampleSpacing = (sideLength / Float(samplesPerSide - 1)).toDouble()
@@ -169,11 +176,19 @@ final class TerrainObject: GameObject, Tessellatable {
                               grassBelowHeight: -50,
                               snowAboveHeight: 200,
                               colorTextureRepeatCount: 128)
-        return TerrainObject(terrain: terrain,
-                             heightTexture: heightTexture,
-                             heightSource: .procedural(params: params),
-                             sampleSpacing: sampleSpacing,
-                             heightSamples: heightSamples)
+        let terrainObj = TerrainObject(terrain: terrain,
+                                       heightTexture: heightTexture,
+                                       heightSource: .procedural(params: params),
+                                       sampleSpacing: sampleSpacing,
+                                       heightSamples: heightSamples)
+        // Not lost: RigidBody's initializer stores the new body in `terrainObj.rigidBody`. The
+        // body reads its position from that node, so a recentre and a floating-origin shift
+        // reach it through `setPosition`.
+        let _ = TerrainRigidBody(gameObject: terrainObj,
+                                 heightSamples: heightSamples,
+                                 samplesPerSide: samplesPerSide,
+                                 sampleSpacing: sampleSpacing.toFloat())
+        return terrainObj
     }
     
     /// A terrain whose heights come from the image `mountain.png`. `height` is the largest
@@ -273,6 +288,8 @@ final class TerrainObject: GameObject, Tessellatable {
     ///    on the GPU still use it, and a command buffer keeps the textures it uses alive
     ///    until it is done. Overwriting the old texture in place would let those frames draw
     ///    the new heights at the old position: a jump of one patch for a frame.
+    ///    The collision body gets the same samples. It can be changed in place, because only
+    ///    the update thread reads it.
     /// 4. The node moves to the new centre, written in the current frame
     ///    (`ProceduralTerrain.storedPositionOfTerrainCenter`).
     ///
@@ -282,6 +299,9 @@ final class TerrainObject: GameObject, Tessellatable {
     /// and the frame drawn after this tick uses the new texture with the new position.
     /// Called after `update()`, the new texture would be drawn at the old position for one
     /// frame.
+    ///
+    /// The scene steps its physics world after this call, when the collision body has both the
+    /// new samples and the new position, so bodies never meet new samples at the old position.
     ///
     /// A floating-origin shift needs nothing from this function. The shift subtracts its
     /// offset from this node's stored position, as it does for every direct child of the
@@ -346,6 +366,12 @@ final class TerrainObject: GameObject, Tessellatable {
 
                     // A new texture, not `replace` on the old one: see step 3 above.
                     heightMap = Self.makeHeightTexture(heightSamples: heightSamples, samplesPerSide: samplesPerSide)
+                    
+                    // The collision body gets the array the texture was just made from. It
+                    // reads the node's position on every query, so the `setPosition` below
+                    // moves it together with the drawn terrain.
+                    (self.rigidBody as? TerrainRigidBody)?.replaceHeightSamples(with: heightSamples)
+                    
                     // The centre is a place in the original frame. The node stores positions
                     // in the current frame, so the offset is subtracted.
                     let newTerrainCenter = ProceduralTerrain.storedPositionOfTerrainCenter(

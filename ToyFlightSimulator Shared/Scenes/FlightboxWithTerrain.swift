@@ -24,6 +24,14 @@ final class FlightboxWithTerrain: GameScene {
     
     let jet = F22()
     
+    /// The bodies of this scene and nothing else: every scene that simulates has its own world.
+    /// With the procedural terrain it holds the terrain's body and the test spheres. With the
+    /// image terrain it stays empty. The jet has no body yet and still moves kinematically.
+    let physicsWorld = PhysicsWorld(updateType: .HeckerVerlet)
+    /// The bodies `buildScene` collects while it builds. They are handed to `physicsWorld` in
+    /// one call at its end.
+    var entities: [RigidBody] = []
+    
     private func addTerrain(heightSource: TerrainHeightSource) {
         switch heightSource {
             case .heightMapImage:
@@ -43,6 +51,40 @@ final class FlightboxWithTerrain: GameScene {
                 // narrowest of the 4 octaves has cells 400 m wide, which is 4 samples.
                 ground = TerrainObject.makeProceduralTerrain(params: params, sideLength: 12_800)
                 addChild(ground)
+                // `makeProceduralTerrain` has already made the terrain's body. The scene only
+                // adds it to its world.
+                if let groundRB = ground.rigidBody {
+                    entities.append(groundRB)
+                }
+        }
+    }
+    
+    /// Five spheres with radii of 1 to 5 m, to show that bodies land on the ground that is
+    /// drawn. They stand in a row along x, 15 m apart and centred on `startX`, 60 m ahead of
+    /// the jet (+z is forward), each with its lowest point 20 m above the ground below it.
+    ///
+    /// Sphere contacts have no friction, so after landing the spheres do not stop: the ground
+    /// there slopes 2.1 to 2.8 degrees toward the jet, and they slide down it with 0.37 to
+    /// 0.47 m/s2.
+    private func addDropTestSpheres(terrainBody: TerrainRigidBody, aheadOfX startX: Float, aheadOfZ startZ: Float) {
+        for sphereIdx in 0..<5 {
+            let radius = Float(1 + sphereIdx)
+            let x = startX + Float(sphereIdx - 2) * 15
+            let z = startZ + 60
+            // nil only outside the terrain's grid, which reaches 6.4 km from its centre.
+            if let ground = terrainBody.surfaceUnder(worldX: x, worldZ: z) {
+                let sphere = Sphere()
+                // The sphere mesh has a radius of 1 m, so the scale is the radius in meters:
+                // the drawn size and `collisionRadius` below are the same.
+                sphere.setScale(radius)
+                sphere.setColor(randomPaletteColor())
+                sphere.setPosition([x, ground.height + radius + 20, z])
+                let sphereRB = SphereRigidBody(gameObject: sphere, collisionRadius: radius)
+                sphereRB.mass = 100
+                sphereRB.restitution = 0.3
+                entities.append(sphereRB)
+                addChild(sphere)
+            }
         }
     }
 
@@ -53,28 +95,57 @@ final class FlightboxWithTerrain: GameScene {
         attachedCamera.attach(to: jet, offset: jet.cameraOffset)
         jet.chaseCamera = attachedCamera
         
-        // The height the jet starts at and the height of its flat floor, both in meters in the
-        // frame this scene is built in.
-        let jetHeight: Float
+        // Where the jet starts and the height of its flat floor, in meters in the frame this
+        // scene is built in. `sunDirection` points from the ground toward the sun.
+        var jetHeight: Float
+        var jetX: Float = 0
+        var jetZ: Float = 0
+        let sunDirection: float3
         let kinematicFloorHeightInOriginalFrame: Float
         switch terrainHeightSource {
             case .procedural(params: let params):
-                // Procedural heights lie between -heightAmplitude and +heightAmplitude. The jet
-                // starts 200 m above the highest ground there can be, and the floor is at the
-                // lowest: a floor at 0 would stop the jet in mid-air above every valley.
+                // Procedural heights lie between -heightAmplitude and +heightAmplitude. The
+                // floor is at the lowest ground there can be: a floor at 0 would stop the jet in
+                // mid-air above every valley. This jet height, 200 m above the highest ground
+                // there can be, is only the fallback for a terrain without a collision body. The
+                // start near the ground is set below, when the height of the ground is known.
                 jetHeight = (params.heightAmplitude + 200).toFloat()
                 kinematicFloorHeightInOriginalFrame = -params.heightAmplitude.toFloat()
+                // The direction the sun had when the jet started at the fallback height and the
+                // light was aimed by the sun's position, 100 m above the jet: (0, 900, 4) with
+                // the default amplitude of 600 m.
+                sunDirection = [0, params.heightAmplitude.toFloat() + 300, 4]
+                
+                guard let terrainBody = ground.rigidBody as? TerrainRigidBody else {
+                    print("[\(String(describing: Self.self)) \(#function)] terrain height source was procedural but rigid body was not TerrainRigidBody: \(String(describing: ground.rigidBody))")
+                    break
+                }
+                
+                // A place in a valley, inside one drawn triangle that slopes 0.64 degrees. With
+                // the default parameters the ground there is at -172.39 m, and the jet starts
+                // 15 m above it, in view of the spheres.
+                let startX: Float = 30
+                let startZ: Float = 60
+                if let groundUnderStart = terrainBody.surfaceUnder(worldX: startX, worldZ: startZ) {
+                    jetX = startX
+                    jetZ = startZ
+                    jetHeight = groundUnderStart.height + 15
+                }
+                addDropTestSpheres(terrainBody: terrainBody, aheadOfX: startX, aheadOfZ: startZ)
+                
             case .heightMapImage:
                 // The floor is at the height of the terrain's centre. This terrain is tilted,
                 // so the jet can pass under its high side and stops above its low side.
                 jetHeight = 100
                 kinematicFloorHeightInOriginalFrame = 0
+                // As above, with this source's jet height: (0, 200, 4).
+                sunDirection = [0, jetHeight + 100, 4]
         }
 
-        jet.setPosition(0, jetHeight, 0)
-        // The floor is not ground contact. The terrain is displaced on the GPU and the jet
-        // knows nothing about its shape, so the jet can still fly through a hill. The floor
-        // only keeps it from falling forever.
+        jet.setPosition(jetX, jetHeight, jetZ)
+        // The floor is not ground contact. The procedural terrain has a collision body, but the
+        // jet has none, so the jet can still fly through a hill. The floor only keeps it from
+        // falling forever.
         jet.kinematicFloorHeightInOriginalFrame = kinematicFloorHeightInOriginalFrame
         addChild(jet)
         let jetPos = jet.getPosition()
@@ -85,12 +156,15 @@ final class FlightboxWithTerrain: GameScene {
         
         setupDefaultSky()
         
-        // TODO: Why does position with z = 0 result in much darker lighting ???
+        // The position only places the sun node and its visible marker, sunBall. It does not aim
+        // the light. It cannot any more: the jet starts at about -157 m, so this position is at
+        // y = -57, below height 0. A direction read from it would point down, the light would
+        // come from under the ground, and the terrain would get ambient light only.
         sun.setPosition(0, jetPos.y + 100, 4)
         // Explicit direction: the sun node then shifts with the floating origin like any other
-        // node, so its stored position stays equal to sunBall's. The sun node itself is not
-        // drawn (sunBall is its visible marker). Must come after setPosition: it reads the position.
-        sun.setLightDirection(sun.getPosition())
+        // node, so its stored position stays equal to sunBall's. The sun node itself is not drawn.
+        // TODO: Why does a direction with z = 0 result in much darker lighting ???
+        sun.setLightDirection(sunDirection)
         sun.setLightBrightness(1.0)
 //        sun.setLightBrightness(0.2)
         sun.setLightColor(1, 1, 1)
@@ -146,6 +220,9 @@ final class FlightboxWithTerrain: GameScene {
         
         TextureLoader.PrintCacheInfo()
         print("Total Submesh count: \(SceneManager.SubmeshCount)")
+        
+        // Once, at the end, when every body of the scene is in the list.
+        physicsWorld.setEntities(entities)
     }
     
     override func doUpdate() {
@@ -172,6 +249,13 @@ final class FlightboxWithTerrain: GameScene {
         let focusPositionInOriginalFrame = jet.getPosition().toDouble3() + floatingOriginOffset
         ground.follow(focusPositionInOriginalFrame: focusPositionInOriginalFrame,
                       floatingOriginOffset: floatingOriginOffset)
+        
+        // After `follow`, so that a step never reads a terrain that is about to move: `follow`
+        // replaces the samples and moves the terrain node in one call, and the bodies are tested
+        // against both here. The world cuts the frame time into fixed steps of 1/120 s and takes
+        // at most 8 per call. The bodies move their nodes now, and the scene's children update
+        // after this function, so the new positions are drawn in this frame.
+        physicsWorld.update(deltaTime: GameTime.DeltaTime.toFloat())
         
 //        InputManager.HasDiscreteCommandDebounced(command: .Pause) {
 //            paused.toggle()

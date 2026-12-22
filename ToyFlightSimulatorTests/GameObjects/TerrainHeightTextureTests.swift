@@ -22,6 +22,14 @@
 //  which ProceduralTerrainTests checks against the plan's numbers: `follow` is asked only
 //  whether it bakes the right grid.
 //
+//  The tests under "collision body" are Milestone 3 of
+//  plans/claude/procedural_terrain_collision_2026-12-13.md: a procedural terrain carries a
+//  `TerrainRigidBody` made from the same samples as its texture, and `follow` hands that body
+//  each new bake. TerrainHeightFieldTests and TerrainCollisionTests check without Metal what
+//  the body does with its samples. Here it is checked that the body of a real terrain object
+//  has the right samples and is at the right place: after `makeProceduralTerrain`, after a
+//  recentre and after a floating-origin shift.
+//
 //  App-hosted only. `makeHeightTexture` needs a Metal device (`Engine.Device`), and building a
 //  `TerrainObject` also loads the Quad model and the grass, cliff and snow textures. Nothing
 //  here touches `Engine.renderer`, so the host-app launch race does not apply (the header of
@@ -37,7 +45,7 @@ import Testing
 import Metal
 @testable import ToyFlightSimulator
 
-@Suite("TerrainObject: the height texture, the two height sources and following a focus", .tags(.gameObjects))
+@Suite("TerrainObject: the height texture, the two height sources, following a focus and the collision body", .tags(.gameObjects))
 struct TerrainHeightTextureTests {
 
     /// Reads a rectangle of texels back from a texture that stores one Float per texel.
@@ -368,5 +376,159 @@ struct TerrainHeightTextureTests {
         #expect(imageTerrain.centerSampleIndexX == 0)
         #expect(imageTerrain.centerSampleIndexZ == 0)
         #expect(imageTerrain.heightSamples.isEmpty)
+    }
+
+    // MARK: - collision body
+
+    /// The ground under a point as the terrain's collision body sees it: its height in meters
+    /// and its unit normal. `worldX` and `worldZ` are in the current floating-origin frame.
+    private func groundUnder(worldX: Float,
+                             worldZ: Float,
+                             of terrain: TerrainObject) throws -> (height: Float, normal: float3) {
+        let terrainBody = try #require(terrain.rigidBody as? TerrainRigidBody)
+        return try #require(terrainBody.surfaceUnder(worldX: worldX, worldZ: worldZ))
+    }
+
+    @Test("a procedural terrain carries a static collision body made from the samples it draws")
+    func proceduralTerrainCarriesACollisionBody() throws {
+        let proceduralTerrain = makeTerrainCentredOnTheOrigin()
+
+        let terrainBody = try #require(proceduralTerrain.rigidBody as? TerrainRigidBody)
+        #expect(terrainBody.gameObject === proceduralTerrain)
+        #expect(terrainBody.isStatic)
+        #expect(terrainBody.samplesPerSide == 129)
+        #expect(terrainBody.sampleSpacing == 100)
+        #expect(terrainBody.heightSamples == proceduralTerrain.heightSamples)
+
+        // (0, 0) is the middle sample, the number `proceduralTerrainIsABakeCentredOnTheOrigin`
+        // expects there. (30, 60) is where the scene starts the jet: a point inside a triangle,
+        // so its height is interpolated. The plan's prototype gave -172.39192 m.
+        let groundAtTheOrigin = try groundUnder(worldX: 0, worldZ: 0, of: proceduralTerrain)
+        #expect(approxEqual(groundAtTheOrigin.height, -172.99075, tolerance: 1e-3))
+        let groundUnderTheJet = try groundUnder(worldX: 30, worldZ: 60, of: proceduralTerrain)
+        #expect(approxEqual(groundUnderTheJet.height, -172.39192, tolerance: 1e-3))
+    }
+
+    @Test("follow hands the new bake to the collision body, and the ground under a point stays where it was")
+    func followHandsTheNewBakeToTheCollisionBody() throws {
+        let proceduralTerrain = makeTerrainCentredOnTheOrigin()
+        let terrainBody = try #require(proceduralTerrain.rigidBody as? TerrainRigidBody)
+        let heightSamplesBefore = terrainBody.heightSamples
+        let groundBefore = try groundUnder(worldX: 30, worldZ: 60, of: proceduralTerrain)
+
+        // The centre moves to sample (12, 0), as in followRecentresOnlyTheAxisPastTheThreshold.
+        proceduralTerrain.follow(focusPositionInOriginalFrame: [1000.5, 0, 0], floatingOriginOffset: .zero)
+        try #require(proceduralTerrain.getPosition() == float3(1200, 0, 0))
+
+        // The same body, with the samples of the new texture.
+        #expect(proceduralTerrain.rigidBody === terrainBody)
+        #expect(terrainBody.heightSamples != heightSamplesBefore)
+        #expect(terrainBody.heightSamples == proceduralTerrain.heightSamples)
+        #expect(terrainBody.maxSampleHeight == proceduralTerrain.heightSamples.max())
+
+        // The ground did not move. This needs both halves of a recentre: old samples at the
+        // new position, or new samples at the old one, are another piece of ground 1,200 m
+        // away. Not `==`: the point's place in the grid is computed from another centre and
+        // rounds differently (the plan measured at most 0.0004 m).
+        let groundAfter = try groundUnder(worldX: 30, worldZ: 60, of: proceduralTerrain)
+        #expect(approxEqual(groundAfter.height, groundBefore.height, tolerance: 1e-3))
+        #expect(approxEqual(groundAfter.normal, groundBefore.normal, tolerance: 1e-5))
+    }
+
+    @Test("the image terrain has no collision body")
+    func imageTerrainHasNoCollisionBody() {
+        // Its heights are texels from 0 to 1 that only the shader turns into a shape.
+        #expect(TerrainObject(size: [8, 8]).rigidBody == nil)
+    }
+
+    @Test("a floating-origin shift moves the collision body with the terrain node, and so does the recentre after it")
+    func collisionBodyMovesWithTheFloatingOrigin() throws {
+        let proceduralTerrain = makeTerrainCentredOnTheOrigin()
+        let groundBefore = try groundUnder(worldX: 30, worldZ: 60, of: proceduralTerrain)
+
+        // The camera flew more than 1 km: the shift subtracts this offset from every direct
+        // child of the scene, the terrain node included. y is not 0, so the ground's stored
+        // height changes too.
+        let offset: float3 = [1003, -150, 417]
+        FloatingOrigin.applyOffset(offset,
+                                   directChildrenOfScene: [proceduralTerrain],
+                                   cameras: [],
+                                   directionalLights: [])
+
+        // The same place on the ground, written in the new frame. A body that kept a position
+        // of its own instead of reading the node's would answer for a place 1,086 m away.
+        let groundAfterTheShift = try groundUnder(worldX: 30 - offset.x, worldZ: 60 - offset.z, of: proceduralTerrain)
+        #expect(approxEqual(groundAfterTheShift.height, groundBefore.height - offset.y, tolerance: 1e-3))
+        #expect(approxEqual(groundAfterTheShift.normal, groundBefore.normal, tolerance: 1e-5))
+
+        // The recentre of the next tick: the focus in the original frame, and the new total.
+        proceduralTerrain.follow(focusPositionInOriginalFrame: [1000.5, 0, -450],
+                                 floatingOriginOffset: offset.toDouble3())
+        try #require(proceduralTerrain.centerSampleIndexX == 12 && proceduralTerrain.centerSampleIndexZ == -4)
+        let groundAfterTheRecentre = try groundUnder(worldX: 30 - offset.x, worldZ: 60 - offset.z, of: proceduralTerrain)
+        #expect(approxEqual(groundAfterTheRecentre.height, groundBefore.height - offset.y, tolerance: 1e-3))
+        #expect(approxEqual(groundAfterTheRecentre.normal, groundBefore.normal, tolerance: 1e-5))
+    }
+
+    @Test("a sphere dropped on the terrain lands and stays on it through a floating-origin shift and a recentre")
+    func droppedSphereStaysOnTheTerrain() throws {
+        // The third test sphere of FlightboxWithTerrain and the scene's order inside a tick:
+        // follow, then the physics step, then the floating-origin shift.
+        let radius: Float = 3
+        let proceduralTerrain = makeTerrainCentredOnTheOrigin()
+        let sphere = Sphere()
+        sphere.setScale(radius)
+        let groundUnderTheStart = try groundUnder(worldX: 30, worldZ: 120, of: proceduralTerrain)
+        sphere.setPosition([30, groundUnderTheStart.height + radius + 20, 120])
+        let sphereBody = SphereRigidBody(gameObject: sphere, collisionRadius: radius)
+        sphereBody.mass = 100
+        sphereBody.restitution = 0.3
+
+        let terrainBody = try #require(proceduralTerrain.rigidBody)
+        let physicsWorld = PhysicsWorld(updateType: .HeckerVerlet)
+        physicsWorld.setEntities([terrainBody, sphereBody])
+
+        let ticksPerSecond = 60
+        let offset: float3 = [1003, -150, 417]
+        var floatingOriginOffset: double3 = .zero
+        var greatestDepth: Float = -.infinity
+        var smallestDepthAfterSettling: Float = .infinity
+        var greatestDepthAfterSettling: Float = -.infinity
+
+        for tick in 0..<15 * ticksPerSecond {
+            if tick == 6 * ticksPerSecond {
+                proceduralTerrain.follow(focusPositionInOriginalFrame: [1000.5, 0, -450],
+                                         floatingOriginOffset: floatingOriginOffset)
+                try #require(proceduralTerrain.centerSampleIndexX == 12)
+            }
+
+            physicsWorld.update(deltaTime: 1 / Float(ticksPerSecond))
+
+            // How far the sphere reaches below the triangle under its centre. Negative while
+            // it is in the air.
+            let center = sphere.getPosition()
+            let ground = try groundUnder(worldX: center.x, worldZ: center.z, of: proceduralTerrain)
+            let depth = radius - (center.y - ground.height) * ground.normal.y
+            greatestDepth = max(greatestDepth, depth)
+            if tick >= 10 * ticksPerSecond {
+                smallestDepthAfterSettling = min(smallestDepthAfterSettling, depth)
+                greatestDepthAfterSettling = max(greatestDepthAfterSettling, depth)
+            }
+
+            if tick == 4 * ticksPerSecond {
+                FloatingOrigin.applyOffset(offset,
+                                           directChildrenOfScene: [proceduralTerrain, sphere],
+                                           cameras: [],
+                                           directionalLights: [])
+                floatingOriginOffset += offset.toDouble3()
+            }
+        }
+
+        // The limits are "a few centimeters" from the plan's completion criteria. A scratch
+        // build of the same physics files measured 0.045 m at the landing and then between
+        // 0.0055 and 0.0068 m: in contact on every tick, never floating.
+        #expect(greatestDepth < 0.1, "the sphere sank \(greatestDepth) m into the ground")
+        #expect(smallestDepthAfterSettling >= 0, "the sphere was \(-smallestDepthAfterSettling) m above the ground")
+        #expect(greatestDepthAfterSettling < 0.03, "the sphere sank \(greatestDepthAfterSettling) m into the ground")
     }
 }
