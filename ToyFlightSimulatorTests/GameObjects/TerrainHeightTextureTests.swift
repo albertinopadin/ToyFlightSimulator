@@ -402,7 +402,8 @@ struct TerrainHeightTextureTests {
 
         // (0, 0) is the middle sample, the number `proceduralTerrainIsABakeCentredOnTheOrigin`
         // expects there. (30, 60) is where the scene starts the jet: a point inside a triangle,
-        // so its height is interpolated. The plan's prototype gave -172.39192 m.
+        // so its height is interpolated. The plan gives -172.39 m; the other digits come from a
+        // scratch build of ProceduralTerrain.swift and the physics files without the app.
         let groundAtTheOrigin = try groundUnder(worldX: 0, worldZ: 0, of: proceduralTerrain)
         #expect(approxEqual(groundAtTheOrigin.height, -172.99075, tolerance: 1e-3))
         let groundUnderTheJet = try groundUnder(worldX: 30, worldZ: 60, of: proceduralTerrain)
