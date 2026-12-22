@@ -5,7 +5,7 @@
 (rules 1, 2, 4 and 5 and its "Limit" paragraph) and section 2.2 step 8. The terrain it collides
 with is the one built by `plans/claude/procedural_terrain_generation_2026-11-22.md`
 (Milestones 2 to 4: the bake, the height texture and `TerrainObject.follow`).
-**Status:** in progress (Milestones 1 and 2 landed)
+**Status:** in progress (Milestones 1 to 3 landed)
 **Related plans:** `plans/claude/procedural_terrain_generation_2026-11-22.md` (it lists ground
 contact under "Not in scope" and names this as the later plan);
 `plans/claude/compound_rigid_bodies_implementation_plan_simplified.md` (the narrow phase, the
@@ -23,6 +23,23 @@ plane path and the gear struts that this plan extends).
 
 ## Changelog
 
+- **2026-12-22** — Milestone 3 landed (25a389a), written by the owner and reviewed by the agent.
+  The review found no defect. The agent added comments, five tests (the plan's three, one for a
+  floating-origin shift and one that drops a sphere) and the changes to `CLAUDE.md` and
+  `.claude/rules/physics.md`. The milestone now matches the code: the jet's start values are
+  variables with the old air start as a fallback, a terrain without a body prints a message and
+  keeps that fallback (the plan said to stop), and the spheres get a random palette colour. The
+  range of the spheres' acceleration is corrected to 0.37 to 0.47 m/s² (it said 0.4 to 0.5).
+  Run: the replay under "Verification commands"; the whole macOS suite, one test at a time, in a
+  private DerivedData folder (640 Swift Testing tests in 82 suites and 20 XCTest tests, no
+  failure); four one-line changes to the wiring in a scratch copy (no hand-over in `follow`, no
+  body, a detached body, a spacing 1 % too large), each of which fails at least three tests; the
+  iOS build; and the app from that copy, renderer `TiledMSAATessellated`. In the app the five
+  spheres land, settle at a depth of 0.0067 m and slide downhill, and stay on the ground through
+  recentres and floating-origin shifts until they leave the window; a scene reset and the image
+  source behave as the edge cases below say; Metal API validation logs nothing. Not run: tvOS
+  (the scheme does not build), the frame rate in the stats overlay against the one before this
+  milestone, and flying by hand (the test flight moved the jet with a line of code).
 - **2026-12-16** — Milestones 1 and 2 landed (409bc27), written by the owner and reviewed by
   the agent. The review found one defect: in the box case of `shapeVsTerrain` the corner depths
   were compared with "equal to", not "deeper than", so a box kept its first touching corner
@@ -467,6 +484,14 @@ named so that they can be found while it lasts.
   test files with `TestTags.swift`, `ApproxEqual.swift` and `SeededRandom.swift`; `mutate.py`
   there applies 21 one-line changes to the copies and runs `swift test` after each. The gate
   is the three commands above with `-derivedDataPath` set to a private folder.
+- **Landing of Milestone 3** (2026-12-22, `/private/tmp/claude-501/s/497543235208/scratchpad/`):
+  `replay/` compiles copies of the same physics files and `ProceduralTerrain.swift` with stub
+  nodes and runs the scene's five spheres for 15 to 60 s at 60 updates per second, with and
+  without a floating-origin shift of (1003, −150, 417) m at 4 s and a recentre on sample
+  (12, −4) at 6 s. `clone/` is a copy of the project whose scene starts in
+  `FlightboxWithTerrain`; an environment variable selects one of the four changes, the old sun
+  direction, a flight at 5 m per tick, a reset or the image source, and the scene prints each
+  sphere's depth once every 60 ticks.
 
 ## Milestones
 
@@ -842,7 +867,7 @@ if b is a TerrainRigidBody, call it terrain
   - A terrain and a plane in one world → no contact between them, no endless recursion.
   - Two contacts of equal depth → `deepest` keeps the earlier one, as everywhere else.
 
-### Milestone 3 — The terrain owns its collision body, and the scene gets a physics world
+### Milestone 3 — The terrain owns its collision body, and the scene gets a physics world ✅ (landed 2026-12-22, 25a389a)
 
 - **Learning objective:** keep three consumers of one bake in step: the texture, the node
   position and the collision samples. See bodies land on the drawn ground.
@@ -898,11 +923,12 @@ if ground.rigidBody exists
     entities.append(ground.rigidBody)
 
 // buildScene, inside "switch terrainHeightSource", .procedural case. The .heightMapImage case
-// does not change. Add "let jetX: Float" and "let jetZ: Float" next to "let jetHeight" and set
-// them to 0 in the image case.
+// does not change. jetX and jetZ are new variables next to jetHeight and start at 0. jetHeight
+// becomes a variable that first gets the old air start (heightAmplitude + 200): the fallback
+// when the terrain has no body or the start point is outside its grid.
 startX_m = 30
 startZ_m = 60
-terrainBody = ground.rigidBody as TerrainRigidBody                   // stop with a message if it is not one
+terrainBody = ground.rigidBody as TerrainRigidBody                   // if it is not one: print a message, keep the fallback, no spheres
 groundUnderStart = terrainBody.surfaceUnder(worldX: startX_m, worldZ: startZ_m)   // -172.39 m with the default parameters
 jetX = startX_m
 jetZ = startZ_m
@@ -940,7 +966,7 @@ function addDropTestSpheres(terrainBody, aheadOfX startX_m, aheadOfZ startZ_m)
         if ground is nothing continue                                // cannot happen 60 m from the centre
         sphere = engine: Sphere()                                    // the unit sphere has radius 1
         sphere.setScale(radius_m)
-        sphere.setColor(a colour per index)
+        sphere.setColor(engine: randomPaletteColor())
         sphere.setPosition(x_m, ground.height_m + radius_m + 20, z_m)
         body = engine: SphereRigidBody(gameObject: sphere, collisionRadius: radius_m)
         body.mass = 100
@@ -949,29 +975,38 @@ function addDropTestSpheres(terrainBody, aheadOfX startX_m, aheadOfZ startZ_m)
         addChild(sphere)
 ```
 
-- **Tests** (app-hosted: `TerrainObject` needs Metal; add to
-  `ToyFlightSimulatorTests/GameObjects/TerrainHeightTextureTests.swift`. These three were not
-  run for this plan, which built nothing in the repo; their expected values come from the
-  Metal-free prototype):
-  - [ ] `proceduralTerrainCarriesACollisionBody` — `makeProceduralTerrain(params: default,
+- **Tests** (app-hosted: `TerrainObject` needs Metal; in
+  `ToyFlightSimulatorTests/GameObjects/TerrainHeightTextureTests.swift`):
+  - [x] `proceduralTerrainCarriesACollisionBody` — `makeProceduralTerrain(params: default,
     sideLength: 12_800)`: `rigidBody` is a `TerrainRigidBody`, static, with `samplesPerSide` 129,
     `sampleSpacing` 100 and `heightSamples` equal to the object's. Its surface under (0, 0) is
-    −172.99075 ± 1e-3.
-  - [ ] `followHandsTheNewBakeToTheCollisionBody` — record the surface under (30, 60). Call
+    −172.99075 ± 1e-3 and under (30, 60), where the jet starts, −172.39192 ± 1e-3.
+  - [x] `followHandsTheNewBakeToTheCollisionBody` — record the surface under (30, 60). Call
     `follow` with a focus of (1000.5, 0, 0) and a zero offset (the centre moves to sample 12, as
-    in the existing follow tests). The body's `heightSamples` equal the object's new array, and
-    the surface under (30, 60) is within 1e-3 of the recorded value (measured: at most 0.0004 m
-    over 1,000,000 points).
-  - [ ] `imageTerrainHasNoCollisionBody` — `TerrainObject(size: [8, 8])`: `rigidBody` is nil.
+    in the existing follow tests). The body's `heightSamples` equal the object's new array and
+    differ from the old one, and the surface under (30, 60) is within 1e-3 of the recorded value
+    (measured: at most 0.0004 m over 1,000,000 points).
+  - [x] `imageTerrainHasNoCollisionBody` — `TerrainObject(size: [8, 8])`: `rigidBody` is nil.
+  - [x] `collisionBodyMovesWithTheFloatingOrigin` (added at landing) —
+    `FloatingOrigin.applyOffset` with (1003, −150, 417) on the terrain node, then `follow` with a
+    focus of (1000.5, 0, −450) and that offset (the centre moves to sample (12, −4)). After each
+    step the surface under the shifted point (30 − 1003, 60 − 417) is the recorded height + 150,
+    within 1e-3, with the same normal.
+  - [x] `droppedSphereStaysOnTheTerrain` (added at landing) — the scene's 3 m sphere, attached to
+    a `Sphere` node, and the terrain's own body in a `.HeckerVerlet` world for 15 s, with the same
+    shift at 4 s and the same recentre at 6 s. Its depth never exceeds 0.1 m (measured 0.045 at
+    the landing) and stays between 0 and 0.03 m from 10 s on (measured 0.0055 to 0.0068).
 - **Observable completion criteria:** in the app, scene "FlightboxWithTerrain", renderer
   `TiledMSAATessellated`: the jet hovers 15 m above a valley floor and five spheres fall onto
   the ground ahead of it, bounce a little and stay on the surface. No sphere passes through the
   ground, floats above it or sinks into it by more than a few centimeters. They then slide
   downhill, slowly at first: sphere contacts have no friction, and the ground under them slopes
-  2.1° to 2.8°, which accelerates a sphere at about 0.4 to 0.5 m/s². Follow them: they stay on
-  the ground. The terrain is lit as before (if
-  it is dark, the sun's direction still comes from its position). The stats overlay (Y) still
-  shows the frame rate it showed before.
+  2.1° to 2.8° toward the jet, which accelerates a sphere at 0.37 to 0.47 m/s². Within about
+  30 s they pass under the jet and leave the chase camera's view. The terrain is lit as before (if
+  it is dark, the sun's direction still comes from its position). The spheres throw no shadow on
+  the ground: the terrain's fragment shader does not read the shadow map yet (a TODO in
+  `tessellation_gbuffer_fragment`). The stats overlay (Y) still shows the frame rate it showed
+  before (not compared at landing).
 - **Edge cases and expected results:**
   - A recentre (fly 400 m): the log line "Terrain recentred…" appears and the spheres do not
     jump.
