@@ -72,13 +72,13 @@ final class FlightboxWithTerrain: GameScene {
             let x = startX + Float(sphereIdx - 2) * 15
             let z = startZ + 60
             // nil only outside the terrain's grid, which reaches 6.4 km from its centre.
-            if let ground = terrainBody.surfaceUnder(worldX: x, worldZ: z) {
+            if let groundUnderSphere = terrainBody.surfaceUnder(worldX: x, worldZ: z) {
                 let sphere = Sphere()
                 // The sphere mesh has a radius of 1 m, so the scale is the radius in meters:
                 // the drawn size and `collisionRadius` below are the same.
                 sphere.setScale(radius)
                 sphere.setColor(randomPaletteColor())
-                sphere.setPosition([x, ground.height + radius + 20, z])
+                sphere.setPosition([x, groundUnderSphere.height + radius + 20, z])
                 let sphereRB = SphereRigidBody(gameObject: sphere, collisionRadius: radius)
                 sphereRB.mass = 100
                 sphereRB.restitution = 0.3
