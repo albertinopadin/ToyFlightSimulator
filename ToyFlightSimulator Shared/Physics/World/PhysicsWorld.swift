@@ -12,8 +12,9 @@ enum PhysicsUpdateType {
     case HeckerVerlet
 }
 
-/// A static-plane raycast hit: distance along the ray, and the surface
-/// normal there (the plane's), which the tire model needs.
+/// A raycast hit on static ground (a plane or a terrain): distance along the
+/// ray, and the surface normal there (the plane's, or the terrain triangle's),
+/// which the tire model needs.
 struct RayHit {
     let distance: Float
     let normal: float3
@@ -150,8 +151,9 @@ final class PhysicsWorld {
         }
     }
 
-    /// Nearest static plane along a ray, or nil. O(planes) per call; every
-    /// current scene has one.
+    /// Nearest static plane along a ray, or nil, at any distance. Visits every
+    /// entity. This is the plane part of `raycastStaticGround`; the
+    /// landing-gear struts call that one, not this.
     public func raycastStaticPlanes(from origin: float3, direction: float3) -> RayHit? {
         var nearest: RayHit? = nil
         for case let plane as PlaneRigidBody in entities where plane.isStatic {
@@ -165,6 +167,34 @@ final class PhysicsWorld {
         }
         
         return nearest
+    }
+    
+    /// Nearest static ground along a ray, plane or terrain, or nil when there is
+    /// none within `maxDistance` meters. The landing-gear struts' query.
+    ///
+    /// The limit is a parameter because the terrain's answer is only good for a
+    /// short ray (`NarrowPhase.rayVsTerrain`). It is inclusive, like
+    /// `SuspensionSolver.solve`'s: ground at exactly `maxDistance` is a hit.
+    /// Static structures (boxes, capsules) are not ground: a strut passes through
+    /// them and the airframe's colliders make the contact.
+    public func raycastStaticGround(from origin: float3, direction: float3, maxDistance: Float) -> RayHit? {
+        var nearestHit: RayHit? = nil
+        if let planeHit = raycastStaticPlanes(from: origin, direction: direction),
+           planeHit.distance <= maxDistance {
+            nearestHit = planeHit
+        }
+        
+        for case let terrain as TerrainRigidBody in entities where terrain.isStatic {
+            if let terrainHit = NarrowPhase.rayVsTerrain(origin: origin,
+                                                         direction: direction,
+                                                         maxDistance: maxDistance,
+                                                         terrain: terrain),
+               (nearestHit == nil || terrainHit.distance < nearestHit!.distance) {
+                nearestHit = terrainHit
+            }
+        }
+        
+        return nearestHit
     }
 
     // MARK: - Deprecated update paths

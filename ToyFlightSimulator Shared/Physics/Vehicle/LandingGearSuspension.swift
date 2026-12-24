@@ -93,7 +93,14 @@ final class LandingGearSuspension {
         // pitch (D.3).
         for (i, strut) in struts.enumerated() {
             let attachWorld = pose.position + pose.rotation * (strut.attachLocal * pose.uniformScale)
-            let hit = world.raycastStaticPlanes(from: attachWorld, direction: -up)
+            // The ray must reach the uncompressed wheel's contact patch (rest
+            // length plus wheel radius, in world meters), the distance
+            // SuspensionSolver.solve measures the compression from. A shorter
+            // ray would first see the ground with the strut already deep in its
+            // travel.
+            let hit = world.raycastStaticGround(from: attachWorld,
+                                                direction: -up,
+                                                maxDistance: strut.reach * pose.uniformScale)
             let step = SuspensionSolver.solve(strut: strut,
                                               uniformScale: pose.uniformScale,
                                               distanceToGround: hit?.distance,

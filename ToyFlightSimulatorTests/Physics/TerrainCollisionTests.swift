@@ -2,12 +2,14 @@
 //  TerrainCollisionTests.swift
 //  ToyFlightSimulatorTests
 //
-//  Milestone 2 of plans/claude/procedural_terrain_collision_2026-12-13.md: a terrain body, and
-//  contacts against it. `TerrainRigidBody` is a static body that carries a grid of height
+//  Milestones 2 and 4 of plans/claude/procedural_terrain_collision_2026-12-13.md: a terrain
+//  body, contacts against it, and a short ray against it. `TerrainRigidBody` is a static body that carries a grid of height
 //  samples and no collider shapes. The narrow phase tests a body against it with probes: one
 //  sphere against the plane of the triangle directly below its centre
 //  (`NarrowPhase.probeVsTerrain`). A sphere is one probe, a capsule its two end spheres, and a
 //  box its eight corners as points, of which only the deepest becomes a contact.
+//  `NarrowPhase.rayVsTerrain` is the landing-gear struts' ray: it is intersected with the plane
+//  of the triangle under its start, then with the plane of the triangle under that first hit.
 //
 //  Metal-free: every body is detached (`detachedAt:`), so a position is stored on the body and
 //  no GameObject exists.
@@ -17,13 +19,17 @@
 //  a flat terrain acts like a plane, a sphere slides down a slope with the acceleration
 //  g * sin(slope), and nothing ends up under the terrain the scene draws.
 //
-//  Two grids are used throughout.
+//  Three grids are used throughout.
 //  - The worked example (`TerrainHeightFieldTests.makeWorkedExampleHeightSamples`): 5 x 5
 //    samples 100 m apart, with the terrain node at (1000, -30, 2000) m.
 //  - The valley: 3 x 3 samples 100 m apart with heights 20, 0, 20 by column, with the terrain
 //    node at (100, 0, 100) m. In world coordinates the ground is 0.2 * |x - 100| m high for
 //    x from 0 to 200 and does not change along z. Each side is a plane of slope 0.2, whose
 //    unit normal is (-/+0.2, 1, 0) / sqrt(1.04) = (-/+0.19612, 0.98058, 0).
+//  - The foot of a hill (the ray tests): 3 x 3 samples 100 m apart with heights 0, 0, 50 by
+//    column, with the terrain node at (100, 0, 100) m. The ground is level at height 0 up to
+//    x = 100 and then rises 0.5 m per meter. The unit normal of the rising side is
+//    (-0.5, 1, 0) / sqrt(1.25) = (-0.44721, 0.89443, 0).
 //
 
 import Testing
@@ -55,6 +61,16 @@ struct TerrainCollisionTests {
                          heightSamples: [20, 0, 20,
                                          20, 0, 20,
                                          20, 0, 20],
+                         samplesPerSide: 3,
+                         sampleSpacing: 100)
+    }
+
+    /// The foot of a hill described at the top of this file.
+    private func makeFootOfAHillTerrain() -> TerrainRigidBody {
+        TerrainRigidBody(detachedAt: [100, 0, 100],
+                         heightSamples: [0, 0, 50,
+                                         0, 0, 50,
+                                         0, 0, 50],
                          samplesPerSide: 3,
                          sampleSpacing: 100)
     }
@@ -312,6 +328,99 @@ struct TerrainCollisionTests {
         let side = try #require(terrain.surfaceUnder(worldX: 50, worldZ: 10))
         #expect(approxEqual(side.height, 15))
         #expect(approxEqual(side.normal, simd_normalize(float3(0.3, 1, 0))))
+    }
+
+    // MARK: - A ray
+
+    // The worked example's grid, from the sphere's centre. Under (970, 1820) the surface is at
+    // 72.2 m, so straight down the distance is 73.9 - 72.2 = 1.7 m.
+    // Tilted 10 degrees toward +x, the direction is (sin 10, -cos 10, 0) =
+    // (0.17365, -0.98481, 0). The start is 1.7 * 0.99875 = 1.69788 m from the plane along the
+    // normal, and each meter of the ray covers 0.17365 * 0.03995 + 0.98481 * 0.99875 = 0.99051
+    // of it: 1.69788 / 0.99051 = 1.71414 m.
+    @Test("the worked example: a ray straight down, and one tilted by 10 degrees")
+    func workedExampleRay() throws {
+        let terrain = makeWorkedExampleTerrain()
+        let origin: float3 = [970, 73.9, 1820]
+        let tenDegrees: Float = 10 * .pi / 180
+
+        let straightDown = try #require(NarrowPhase.rayVsTerrain(origin: origin,
+                                                                 direction: [0, -1, 0],
+                                                                 maxDistance: 5,
+                                                                 terrain: terrain))
+        #expect(approxEqual(straightDown.distance, 1.7))
+        #expect(approxEqual(straightDown.normal, [-0.03995, 0.99875, 0.02996]))
+
+        let tilted = try #require(NarrowPhase.rayVsTerrain(origin: origin,
+                                                           direction: [sin(tenDegrees), -cos(tenDegrees), 0],
+                                                           maxDistance: 5,
+                                                           terrain: terrain))
+        #expect(approxEqual(tilted.distance, 1.71414))
+        #expect(approxEqual(tilted.normal, [-0.03995, 0.99875, 0.02996]))
+    }
+
+    // Over the level side of the foot of a hill, 3 m up. Every distance here is exact in Float.
+    @Test("a ray misses when the ground is out of reach, behind it, or not there")
+    func rayMisses() throws {
+        let terrain = makeFootOfAHillTerrain()
+        func distance(from origin: float3, direction: float3, maxDistance: Float) -> Float? {
+            NarrowPhase.rayVsTerrain(origin: origin,
+                                     direction: direction,
+                                     maxDistance: maxDistance,
+                                     terrain: terrain)?.distance
+        }
+
+        #expect(distance(from: [50, 3, 50], direction: [0, -1, 0], maxDistance: 5) == 3)
+        #expect(distance(from: [50, 3, 50], direction: [0, -1, 0], maxDistance: 3) == 3,
+                "the limit is inclusive")
+        #expect(distance(from: [50, 3, 50], direction: [0, -1, 0], maxDistance: 2) == nil, "out of reach")
+        #expect(distance(from: [50, 3, 50], direction: [0, 1, 0], maxDistance: 5) == nil, "pointing up")
+        #expect(distance(from: [250, 3, 50], direction: [0, -1, 0], maxDistance: 5) == nil, "outside the grid")
+        #expect(distance(from: [50, -1, 50], direction: [0, -1, 0], maxDistance: 5) == nil, "below the surface")
+    }
+
+    // From (99.5, 1) down at 45 degrees toward +x. The level plane under the start is hit at
+    // x = 100.5, which is past the foot of the hill, so the drawn ground there is the slope.
+    // On the ray y = 100.5 - x and on the slope y = 0.5 * (x - 100), so x = 100.33333 and the
+    // distance is 0.83333 * sqrt(2) = 1.17851 m. The first pass alone gives sqrt(2) = 1.41421.
+    @Test("a ray that crosses a crease hits the triangle it comes down on")
+    func rayAcrossACrease() throws {
+        let hit = try #require(NarrowPhase.rayVsTerrain(origin: [99.5, 1, 50],
+                                                        direction: simd_normalize(float3(1, -1, 0)),
+                                                        maxDistance: 5,
+                                                        terrain: makeFootOfAHillTerrain()))
+        #expect(approxEqual(hit.distance, 1.17851))
+        #expect(approxEqual(hit.normal, [-0.44721, 0.89443, 0]))
+    }
+
+    // From (99, 0.5) at the same angle the ray reaches the level side at x = 99.5, before the
+    // foot of the hill, after 0.5 * sqrt(2) = 0.70711 m. The rest of its 5 m reach passes under
+    // the slope, which must not matter: the slope's plane, extended back over the level side,
+    // is hit later, at x = 99.66667.
+    @Test("a ray that lands before a crease ignores the triangle beyond it")
+    func rayThatLandsBeforeACrease() throws {
+        let hit = try #require(NarrowPhase.rayVsTerrain(origin: [99, 0.5, 50],
+                                                        direction: simd_normalize(float3(1, -1, 0)),
+                                                        maxDistance: 5,
+                                                        terrain: makeFootOfAHillTerrain()))
+        #expect(approxEqual(hit.distance, 0.70711))
+        #expect(hit.normal == float3(0, 1, 0))
+    }
+
+    // From (99.5, 1) again, a ray that descends only 0.005 m per meter. It would meet the level
+    // plane after 200 m, at x = 299.5, where the terrain has ended. The second pass must look
+    // no farther than the ray reaches: 5 m along it the ground is the slope.
+    // On the ray y = 1 - 0.005 * (x - 99.5) and on the slope y = 0.5 * (x - 100), so
+    // x = 51.4975 / 0.505 = 101.97525 and the distance is 2.47525 * sqrt(1 + 0.005^2) =
+    // 2.47528 m.
+    @Test("the second pass looks no farther than the ray reaches")
+    func raySecondPassStaysWithinReach() throws {
+        let hit = try #require(NarrowPhase.rayVsTerrain(origin: [99.5, 1, 50],
+                                                        direction: simd_normalize(float3(1, -0.005, 0)),
+                                                        maxDistance: 5,
+                                                        terrain: makeFootOfAHillTerrain()))
+        #expect(approxEqual(hit.distance, 2.47528))
+        #expect(approxEqual(hit.normal, [-0.44721, 0.89443, 0]))
     }
 
     // MARK: - In a physics world

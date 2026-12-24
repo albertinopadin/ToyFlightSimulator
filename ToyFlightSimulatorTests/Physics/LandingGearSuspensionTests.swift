@@ -144,6 +144,30 @@ struct LandingGearSuspensionTests {
         #expect(events == 0)
     }
 
+    @Test("the ray reaches the uncompressed wheel's contact patch: rest length plus wheel radius, times the body's scale")
+    func rayReachesTheContactPatch() {
+        // The other tests' strut has no wheel and the body scale 1, where the
+        // rest length alone is the reach. Here rest 1 + wheel 0.5 at scale 2:
+        // reach 3 m, travel 2 · 0.5 = 1 m. A ray that stopped at the rest
+        // length (1 or 2 m), or at the unscaled reach (1.5 m), would find no
+        // ground in any of the first three cases.
+        var wheeled = Self.softStrut
+        wheeled.wheelRadius = 0.5
+        let world = groundWorld()
+
+        // height of the attach point → compression. The first is the very
+        // start of the travel, 1/128 m.
+        let cases: [(height: Float, compression: Float)] = [(2.9921875, 0.0078125), (2.75, 0.25), (2.25, 0.75), (3.5, 0)]
+        for (height, compression) in cases {
+            let body = PosedTestRigidBody(position: [0, height, 0])
+            body.uniformScale = 2
+            let suspension = LandingGearSuspension(struts: [wheeled])
+            suspension.accumulateForces(body: body, gearDeployed: true, brake: 0, steer: 0, world: world, substepDelta: Self.h)
+            #expect(suspension.compressions == [compression], "attach point \(height) m up")
+            #expect(suspension.weightOnWheels == (compression > 0), "attach point \(height) m up")
+        }
+    }
+
     // MARK: - The deploy gate
 
     @Test("gear up: no force, compressions zeroed, one liftoff if there was weight on wheels; redeploying starts from rest")
@@ -241,7 +265,7 @@ struct LandingGearSuspensionTests {
         #expect(overloads.map { $0.bottomedOut } == [false, true, false, true])
     }
 
-    // MARK: - PhysicsWorld.raycastStaticPlanes, the query the struts use
+    // MARK: - PhysicsWorld.raycastStaticGround, the query the struts use, and its plane part
 
     @Test("nearest static plane ahead of the ray wins; dynamic planes, non-planes, and planes behind are ignored")
     func raycastStaticPlanes() {
@@ -261,5 +285,41 @@ struct LandingGearSuspensionTests {
         #expect(world.raycastStaticPlanes(from: [0, 5, 0], direction: [0, 1, 0]) == nil, "away from every plane")
         #expect(PhysicsWorld(entities: [ball]).raycastStaticPlanes(from: [0, 5, 0], direction: [0, -1, 0]) == nil,
                 "no planes at all")
+    }
+
+    @Test("the nearest static ground within reach wins, plane or terrain; dynamic terrains are ignored")
+    func raycastStaticGround() {
+        /// Level ground at `height`: 3 × 3 samples of 0, the node at `height`.
+        func makeFlatTerrain(height: Float) -> TerrainRigidBody {
+            TerrainRigidBody(detachedAt: [0, height, 0],
+                             heightSamples: [Float](repeating: 0, count: 9),
+                             samplesPerSide: 3,
+                             sampleSpacing: 100)
+        }
+        /// Distance from (0, 5, 0) straight down in a world of `entities`.
+        func distanceDown(_ entities: [RigidBody], maxDistance: Float) -> Float? {
+            PhysicsWorld(entities: entities)
+                .raycastStaticGround(from: [0, 5, 0], direction: [0, -1, 0], maxDistance: maxDistance)?.distance
+        }
+        let plane = PlaneRigidBody(detachedAt: .zero)
+        plane.isStatic = true
+        let terrainAbove = makeFlatTerrain(height: 2)
+        let terrainBelow = makeFlatTerrain(height: -1)
+
+        #expect(distanceDown([plane, terrainAbove], maxDistance: 10) == 3, "the terrain is nearer")
+        #expect(distanceDown([terrainAbove, plane], maxDistance: 10) == 3, "in either order")
+        #expect(distanceDown([plane, terrainBelow], maxDistance: 10) == 5, "the plane is nearer")
+        #expect(distanceDown([terrainBelow, terrainAbove], maxDistance: 10) == 3, "the nearer of two terrains")
+        #expect(distanceDown([terrainAbove, terrainBelow], maxDistance: 10) == 3, "in either order")
+
+        #expect(distanceDown([plane, terrainAbove], maxDistance: 2) == nil, "both out of reach")
+        #expect(distanceDown([plane], maxDistance: 10) == 5, "no terrain: the plane alone")
+        #expect(distanceDown([plane], maxDistance: 5) == 5, "the limit is inclusive")
+        #expect(distanceDown([plane], maxDistance: 4) == nil, "a plane out of reach is no hit either")
+        #expect(distanceDown([], maxDistance: 10) == nil, "no ground at all")
+
+        let movingTerrain = makeFlatTerrain(height: 3)
+        movingTerrain.isStatic = false
+        #expect(distanceDown([movingTerrain, plane], maxDistance: 10) == 5, "a dynamic terrain is not ground")
     }
 }

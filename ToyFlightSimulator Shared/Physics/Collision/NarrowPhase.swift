@@ -277,6 +277,52 @@ enum NarrowPhase {
         }
     }
     
+    /// Ray vs terrain, for short rays such as a landing-gear strut's: the distance along
+    /// `direction` (unit length) to the drawn ground and the normal there, or nil when there is
+    /// no ground within `maxDistance` meters.
+    ///
+    /// A triangle is a piece of a plane, so each pass is one `rayVsPlane`. Pass 1 uses the
+    /// triangle under the ray's start. A tilted ray can come down over a neighbouring triangle,
+    /// so pass 2 uses the triangle under pass 1's hit. That makes the answer exact when the ray
+    /// crosses one edge between two triangles (a crease). It is approximate for a ray that
+    /// crosses two. On cells of 100 m a strut's ray of 1.5 m can do that only next to a sample,
+    /// where the edges meet, and there the error is under 2 mm (20,000 rays tilted by up to 30
+    /// degrees on the scene's terrain). A long ray (a weapon, a radar altimeter) needs a march
+    /// through the grid instead.
+    ///
+    /// nil also when the start is outside the terrain's grid or below its surface, when pass 2's
+    /// point is outside the grid, and when the ray does not point down into the plane
+    /// under its start (an inverted aircraft's struts).
+    static func rayVsTerrain(origin: float3, direction: float3, maxDistance: Float, terrain: TerrainRigidBody) -> RayHit? {
+        // Pass 1: the plane of the triangle under the start. The point of that plane straight
+        // below (or above) the start is at the surface's height there.
+        guard let groundUnderStart = terrain.surfaceUnder(worldX: origin.x, worldZ: origin.z) else {
+            return nil
+        }
+        
+        guard let firstDistance = rayVsPlane(origin: origin,
+                                             direction: direction,
+                                             planePoint: [origin.x, groundUnderStart.height, origin.z],
+                                             planeNormal: groundUnderStart.normal) else {
+            return nil
+        }
+        
+        // Pass 2: the plane of the triangle under the first hit, or under the end of the reach
+        // when the first hit is farther than that. Without the `min`, a ray nearly parallel to
+        // the ground would look up a triangle hundreds of meters away.
+        let firstHit = origin + direction * min(firstDistance, maxDistance)
+        guard let groundUnderHit = terrain.surfaceUnder(worldX: firstHit.x, worldZ: firstHit.z) else { return nil }
+        if let distance = rayVsPlane(origin: origin,
+                                     direction: direction,
+                                     planePoint: [firstHit.x, groundUnderHit.height, firstHit.z],
+                                     planeNormal: groundUnderHit.normal),
+           distance <= maxDistance {
+            return RayHit(distance: distance, normal: groundUnderHit.normal)
+        } else {
+            return nil
+        }
+    }
+    
     // MARK: - Shape vs shape
 
     static func shapeVsShape(_ a: WorldCollider, _ b: WorldCollider) -> Contact? {

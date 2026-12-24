@@ -14,7 +14,10 @@
 //  touchdown, a one-wheel arrival, nosewheel steering, the braking dive, and
 //  the two-cap belly rest. Every band was reproduced in a scratch replay of
 //  the struts, the tire solve, the controller, the pair solve, and the Verlet
-//  step before the tests ran.
+//  step before the tests ran. The terrain cases (Milestone 4 of
+//  plans/claude/procedural_terrain_collision_2026-12-13.md) put the same rig
+//  on a height field: level, sloped along and across the jet, and the
+//  terrain the FlightboxWithTerrain scene draws.
 //
 
 import Foundation
@@ -108,16 +111,34 @@ struct GearSuspensionWorldTests {
                                rotation: float3x3 = matrix_identity_float3x3,
                                updateType: PhysicsUpdateType = .HeckerVerlet)
         -> (world: PhysicsWorld, body: RigidBody, rig: GearRig) {
-        let body = RigidBody(detachedAt: [0, startY, 0])
+        let plane = PlaneRigidBody(detachedAt: .zero)
+        plane.isStatic = true
+        return makeF22(on: plane, at: [0, startY, 0], velocityY: velocityY, rotation: rotation, updateType: updateType)
+    }
+
+    /// The same jet over a terrain instead of the plane at y = 0.
+    private func makeF22OnTerrain(terrain: TerrainRigidBody,
+                                  at position: float3,
+                                  rotation: float3x3 = matrix_identity_float3x3)
+        -> (world: PhysicsWorld, body: RigidBody, rig: GearRig) {
+        makeF22(on: terrain, at: position, velocityY: 0, rotation: rotation, updateType: .HeckerVerlet)
+    }
+
+    /// The jet with its colliders, gear and rig in a world with one ground body.
+    private func makeF22(on ground: RigidBody,
+                         at position: float3,
+                         velocityY: Float,
+                         rotation: float3x3,
+                         updateType: PhysicsUpdateType)
+        -> (world: PhysicsWorld, body: RigidBody, rig: GearRig) {
+        let body = RigidBody(detachedAt: position)
         body.mass = 30_000                                    // the flight model's mass
         body.restitution = 0.2
         body.velocity = [0, velocityY, 0]
         body.setRotation(rotation)
         body.colliders = AircraftColliderSpec.spec(for: .f22_cgtrader)
         let rig = GearRig(body: body, struts: AircraftLandingGearSpec.spec(for: .f22_cgtrader))
-        let plane = PlaneRigidBody(detachedAt: .zero)
-        plane.isStatic = true
-        let world = PhysicsWorld(entities: [body, plane], updateType: updateType)
+        let world = PhysicsWorld(entities: [body, ground], updateType: updateType)
         world.useBroadPhase = false
         return (world, body, rig)
     }
@@ -564,5 +585,183 @@ struct GearSuspensionWorldTests {
         #expect(coarse.body.pose().rotation == fine.body.pose().rotation)
         #expect(coarse.body.velocity == fine.body.velocity)
         #expect(coarse.rig.suspension.weightOnWheels && fine.rig.suspension.weightOnWheels)
+    }
+
+    // MARK: - On a terrain (terrain collision plan, Milestone 4)
+
+    /// Level ground at y = 0 as a terrain: 9 × 9 samples of 50 m, 100 m apart,
+    /// with the node 50 m down.
+    private func makeFlatTerrain() -> TerrainRigidBody {
+        TerrainRigidBody(detachedAt: [0, -50, 0],
+                         heightSamples: [Float](repeating: 50, count: 9 * 9),
+                         samplesPerSide: 9,
+                         sampleSpacing: 100)
+    }
+
+    private static let slopeAngle: Float = 10 * .pi / 180
+
+    /// A 10° slope through the origin, 3.2 km on a side (33 × 33 samples
+    /// 100 m apart): it rises toward +z (along the jet) or toward +x (across
+    /// it). Every triangle lies in one plane, so the crease handling plays no
+    /// part here.
+    private func makeTenDegreeSlope(risingAlongZ: Bool) -> TerrainRigidBody {
+        let samplesPerSide = 33
+        var heightSamples: [Float] = []
+        for row in 0..<samplesPerSide {
+            for column in 0..<samplesPerSide {
+                heightSamples.append(Float((risingAlongZ ? row : column) - 16) * 100 * tan(Self.slopeAngle))
+            }
+        }
+        return TerrainRigidBody(detachedAt: .zero,
+                                heightSamples: heightSamples,
+                                samplesPerSide: samplesPerSide,
+                                sampleSpacing: 100)
+    }
+
+    /// The jet over the uphill 10° slope, nose up the slope: 2.2 m along the
+    /// slope's normal above the ground at x = 30, z = 30, a 0.15 m drop onto
+    /// the wheels.
+    private func makeF22FacingUphill() -> (world: PhysicsWorld, body: RigidBody, rig: GearRig) {
+        let normal: float3 = [0, cos(Self.slopeAngle), -sin(Self.slopeAngle)]
+        // A rotation about X by −10° lifts the nose.
+        let noseUp = float3x3(simd_quatf(angle: -Self.slopeAngle, axis: X_AXIS))
+        return makeF22OnTerrain(terrain: makeTenDegreeSlope(risingAlongZ: true),
+                                at: float3(30, 30 * tan(Self.slopeAngle), 30) + normal * 2.2,
+                                rotation: noseUp)
+    }
+
+    @Test("a flat terrain carries the jet exactly as the plane does: the same ride height, compressions and pitch, no airframe contact")
+    func settlesOnFlatTerrainAsOnThePlane() {
+        // Away from the origin, which is a sample: at (3, 7) the wheels stand
+        // inside one cell. The plane's own values are settlesOnStruts'.
+        let (world, body, rig) = makeF22OnTerrain(terrain: makeFlatTerrain(), at: [3, 2.5, 7])
+        var airframeTouched = false
+        body.onContact = { _, _ in airframeTouched = true }
+
+        for _ in 0..<600 { world.update(deltaTime: Self.dt) }   // 10 s
+
+        #expect(rig.suspension.weightOnWheels)
+        #expect(abs(body.getPosition().y - 1.93) <= 0.02)
+        #expect(abs(rig.suspension.compressions[0] - 0.162) <= 0.01)
+        #expect(abs(rig.suspension.compressions[1] - 0.114) <= 0.01)
+        #expect(abs(rig.suspension.compressions[2] - 0.114) <= 0.01)
+        #expect(abs(pitchDegrees(body) - (-0.45)) <= 0.15)
+        #expect(!airframeTouched)
+
+        let onPlane = makeSettledF22()
+        #expect(approxEqual(body.getPosition().y, onPlane.body.getPosition().y))
+        #expect(approxEqual(pitchDegrees(body), pitchDegrees(onPlane.body), tolerance: 1e-3))
+        for i in 0..<3 {
+            #expect(approxEqual(rig.suspension.compressions[i], onPlane.rig.suspension.compressions[i]))
+        }
+    }
+
+    @Test("full brakes hold the jet on a 10° slope: under 1 cm in 5 s, the pitch following the slope, no airframe contact")
+    func holdsOnATenDegreeSlopeWithBrakes() {
+        // Holding takes sin 10° = 0.17 of the weight; the braked mains can
+        // give 0.52 of what they carry.
+        let (world, body, rig) = makeF22FacingUphill()
+        rig.brake = 1
+        var airframeTouched = false
+        body.onContact = { _, _ in airframeTouched = true }
+
+        for _ in 0..<300 { world.update(deltaTime: Self.dt) }   // 5 s
+        let settled = body.getPosition()
+        for _ in 0..<300 { world.update(deltaTime: Self.dt) }
+
+        #expect(simd_length(body.getPosition() - settled) < 0.01)
+        // The slope moves load from the nose to the mains, so the stance is
+        // slightly nose up relative to the slope, not −0.48°.
+        #expect(abs(pitchDegrees(body) - 10.2) <= 0.3)
+        #expect(!airframeTouched)
+        #expect(rig.suspension.weightOnWheels)
+    }
+
+    @Test("without brakes the jet rolls back down a 10° slope at g times (sin 10° − 0.02 cos 10°)")
+    func rollsDownATenDegreeSlopeWithoutBrakes() {
+        // Gravity along the slope, 9.81 · 0.17365 = 1.7035 m/s², minus the
+        // rolling resistance, 0.02 of the load: 9.81 · 0.02 · 0.98481 = 0.1932.
+        let (world, body, rig) = makeF22FacingUphill()
+
+        for _ in 0..<300 { world.update(deltaTime: Self.dt) }
+        let speedAfterFiveSeconds = simd_length(body.velocity)
+        for _ in 0..<300 { world.update(deltaTime: Self.dt) }
+        let speedAfterTenSeconds = simd_length(body.velocity)
+
+        let expected = PhysicsWorld.standardGravity * (sin(Self.slopeAngle) - 0.02 * cos(Self.slopeAngle))
+        #expect(approxEqual(expected, 1.5103))
+        #expect(abs((speedAfterTenSeconds - speedAfterFiveSeconds) / 5 - expected) <= 0.03)
+        #expect(body.velocity.z < 0 && body.velocity.y < 0, "backward, down the slope")
+        #expect(rig.suspension.weightOnWheels)
+    }
+
+    @Test("across a 10° slope the tires' side grip holds the jet, tilted with the slope, the downhill main carrying more")
+    func standsAcrossATenDegreeSlope() {
+        // The ground rises toward +x, so the right wing (+x) is the uphill
+        // one. Side grip is 0.8 of the load, far above sin 10°; brakes off.
+        let normal: float3 = [-sin(Self.slopeAngle), cos(Self.slopeAngle), 0]
+        let rightWingUp = float3x3(simd_quatf(angle: Self.slopeAngle, axis: Z_AXIS))
+        let (world, body, rig) = makeF22OnTerrain(terrain: makeTenDegreeSlope(risingAlongZ: false),
+                                                  at: float3(30, 30 * tan(Self.slopeAngle), 30) + normal * 2.2,
+                                                  rotation: rightWingUp)
+        var airframeTouched = false
+        body.onContact = { _, _ in airframeTouched = true }
+
+        for _ in 0..<300 { world.update(deltaTime: Self.dt) }
+        let settled = body.getPosition()
+        for _ in 0..<300 { world.update(deltaTime: Self.dt) }
+
+        #expect(simd_length(body.getPosition() - settled) < 0.01)
+        // Past 10°: the downhill main carries more and is compressed more, which
+        // leans the jet further.
+        #expect(abs(rollDegrees(body) - 11.1) <= 0.3)
+        #expect(abs(rig.suspension.compressions[0] - 0.162) <= 0.01, "nose")
+        #expect(abs(rig.suspension.compressions[1] - 0.143) <= 0.01, "left main, downhill")
+        #expect(abs(rig.suspension.compressions[2] - 0.081) <= 0.01, "right main, uphill")
+        #expect(!airframeTouched)
+    }
+
+    @Test("the jet parks on the terrain the scene draws, at the start point Milestone 5 will use")
+    func parksOnTheRealTerrain() throws {
+        // (30, 60) is inside one triangle with a slope of 0.64°, below the
+        // 1.15° that rolling resistance (0.02 of the load) holds without
+        // brakes. The wheels first touch at 2.05 m, so 2.2 m is a 0.15 m drop.
+        let terrain = TerrainRigidBody(detachedAt: .zero,
+                                       heightSamples: TerrainHeightFieldTests.makeTerrainHeightSamples(),
+                                       samplesPerSide: TerrainHeightFieldTests.terrainSamplesPerSide,
+                                       sampleSpacing: TerrainHeightFieldTests.terrainSampleSpacing)
+        let start = try #require(terrain.surfaceUnder(worldX: 30, worldZ: 60))
+        let (world, body, rig) = makeF22OnTerrain(terrain: terrain, at: [30, start.height + 2.2, 60])
+        var airframeTouched = false
+        body.onContact = { _, _ in airframeTouched = true }
+
+        for _ in 0..<600 { world.update(deltaTime: Self.dt) }   // 10 s
+        let settled = body.getPosition()
+        for _ in 0..<600 { world.update(deltaTime: Self.dt) }
+
+        let ground = try #require(terrain.surfaceUnder(worldX: settled.x, worldZ: settled.z))
+        let heightAlongNormal = (settled.y - ground.height) * ground.normal.y
+        #expect(abs(heightAlongNormal - 1.929) <= 0.02)
+        #expect(abs(rig.suspension.compressions[0] - 0.163) <= 0.01)
+        #expect(abs(rig.suspension.compressions[1] - 0.116) <= 0.01)
+        #expect(abs(rig.suspension.compressions[2] - 0.112) <= 0.01)
+        #expect(!airframeTouched)
+        #expect(simd_length(body.getPosition() - settled) < 0.01, "it does not creep")
+    }
+
+    @Test("gear up on a flat terrain: the belly rest of the plane, on the fuselage alone")
+    func bellyRestOnFlatTerrain() {
+        let (world, body, rig) = makeF22OnTerrain(terrain: makeFlatTerrain(), at: [3, 2.5, 7])
+        rig.gearDeployed = false
+        var contactNames: Set<String> = []
+        body.onContact = { contact, _ in
+            if let name = contact.colliderNameA { contactNames.insert(name) }
+        }
+
+        for _ in 0..<600 { world.update(deltaTime: Self.dt) }
+
+        #expect(abs(body.getPosition().y - 1.05) <= 0.05)
+        #expect(contactNames == ["fuselage"])
+        #expect(!rig.suspension.weightOnWheels)
     }
 }
