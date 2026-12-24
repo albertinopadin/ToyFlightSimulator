@@ -5,7 +5,7 @@
 (rules 1, 2, 4 and 5 and its "Limit" paragraph) and section 2.2 step 8. The terrain it collides
 with is the one built by `plans/claude/procedural_terrain_generation_2026-11-22.md`
 (Milestones 2 to 4: the bake, the height texture and `TerrainObject.follow`).
-**Status:** in progress (Milestones 1 to 3 landed)
+**Status:** in progress (Milestones 1 to 4 landed)
 **Related plans:** `plans/claude/procedural_terrain_generation_2026-11-22.md` (it lists ground
 contact under "Not in scope" and names this as the later plan);
 `plans/claude/compound_rigid_bodies_implementation_plan_simplified.md` (the narrow phase, the
@@ -23,6 +23,22 @@ plane path and the gear struts that this plan extends).
 
 ## Changelog
 
+- **2026-12-24** — Milestone 4 landed (1d928ba), written by the owner and reviewed by the agent. The
+  review found one defect: the suspension passed `strut.restLength` as the ray's `maxDistance`,
+  not `strut.reach * pose.uniformScale`. The ground was then first seen one wheel radius into the
+  travel (for the mains, the whole travel), on planes too: the F-22 parked on the flat runway
+  bounced between 1.07 and 2.87 m, and nine tests of `GearSuspensionWorldTests` failed. The owner
+  approved the one-line fix. The agent added comments, the plan's ten tests, three more (listed in
+  the milestone) and the change to `.claude/rules/physics.md`. The edge case of a ray across two
+  creases is corrected: it can happen next to a sample, and is off by under 2 mm there. Run, with
+  scratch copies of the physics files: every measured value below, reproduced; the plane results
+  before and after the change, the same bits over 15 runs of 2,400 substeps; 19 one-line changes
+  to the code, 18 caught at first and the last one after `rayThatLandsBeforeACrease` was added.
+  Run, in a copy of the project: the whole macOS suite, one test at a time (653 Swift Testing
+  tests in 82 suites and 20 XCTest tests, no failure); the iOS build; and the app in
+  `FlightboxWithPhysics` for 30 s, where the jet falls from 100 m and bounces twice; the console
+  shows no liftoff after its third touchdown. Not run: tvOS (the scheme does not build), and a
+  jet on the terrain in the app (Milestone 5).
 - **2026-12-22** — Milestone 3 landed (25a389a), written by the owner and reviewed by the agent.
   The review found no defect. The agent added comments, five tests (the plan's three, one for a
   floating-origin shift and one that drops a sphere) and the changes to `CLAUDE.md` and
@@ -492,6 +508,13 @@ named so that they can be found while it lasts.
   `FlightboxWithTerrain`; an environment variable selects one of the four changes, the old sun
   direction, a flight at 5 m per tick, a reset or the image source, and the scene prints each
   sphere's depth once every 60 ticks.
+- **Landing of Milestone 4** (2026-12-24, `/private/tmp/claude-501/s/344494124300/scratchpad/`):
+  `pkg/` is a SwiftPM package like the one of Milestones 1 and 2, with the flight model's files
+  and the two gear test files added; `sync.py` copies the repo's files into it and `mutate.py`
+  applies the 19 one-line changes. The ray's error is measured against steps of 2 mm along the
+  ray with bisection (`probe/`), seed 7, starts 0.05 to 1.5 m above the ground and within 1.06 m of a sample
+  on each axis. The plane comparison hashes position, velocity and angular velocity after every
+  substep, for five starts at three attitudes. `clone/` is the copy of the project.
 
 ## Milestones
 
@@ -1017,7 +1040,7 @@ function addDropTestSpheres(terrainBody, aheadOfX startX_m, aheadOfZ startZ_m)
     spheres; the scene behaves as today, with an empty physics world.
   - A scene reset (Cmd+R): a new scene object is built with a new world; nothing is carried over.
 
-### Milestone 4 — The strut ray
+### Milestone 4 — The strut ray ✅ (landed 2026-12-24, 1d928ba)
 
 - **Learning objective:** why a ray against a height field can be a ray against one plane when
   the ray is short, and what a second pass repairs.
@@ -1026,11 +1049,13 @@ function addDropTestSpheres(terrainBody, aheadOfX startX_m, aheadOfZ startZ_m)
 - **Engine integration points:**
   - `NarrowPhase.swift`: add `rayVsTerrain` after `probeVsTerrain` and `shapeVsTerrain`.
   - `PhysicsWorld.swift`: add `raycastStaticGround(from:direction:maxDistance:)` directly below
-    `raycastStaticPlanes` (which ends at line 168). Put a comment on `raycastStaticPlanes`: the
-    plane part of `raycastStaticGround`; the struts no longer call it directly.
-  - `LandingGearSuspension.swift` line 96: the call changes from `raycastStaticPlanes(from:
-    attachWorld, direction: -up)` to `raycastStaticGround(from: attachWorld, direction: -up,
-    maxDistance: strut.reach * pose.uniformScale)`.
+    `raycastStaticPlanes`. Put a comment on `raycastStaticPlanes`: the plane part of
+    `raycastStaticGround`; the struts no longer call it directly.
+  - `LandingGearSuspension.swift`, pass 1 of `accumulateForces`: the call changes from
+    `raycastStaticPlanes(from: attachWorld, direction: -up)` to
+    `raycastStaticGround(from: attachWorld, direction: -up,
+    maxDistance: strut.reach * pose.uniformScale)`. The reach is the rest length plus the wheel
+    radius. With the rest length alone the jet bounces for ever, on planes too.
 - **Algorithm:**
 
 ```pseudocode
@@ -1072,45 +1097,55 @@ function raycastStaticGround(from origin, direction, maxDistance_m) -> RayHit or
 ```
 
 - **Tests** (Metal-free):
-  - [ ] `TerrainCollisionTests.workedExampleRay` — the worked example's body: from
+  - [x] `TerrainCollisionTests.workedExampleRay` — the worked example's body: from
     (970, 73.9, 1820) straight down, `maxDistance` 5 → distance 1.7; tilted 10° toward +x →
     1.71414; both with normal (−0.03995, 0.99875, 0.02996). Tolerance 1e-4.
-  - [ ] `TerrainCollisionTests.rayMisses` — 3 × 3 samples, spacing 100, heights 0, 0, 50 by
+  - [x] `TerrainCollisionTests.rayMisses` — 3 × 3 samples, spacing 100, heights 0, 0, 50 by
     column, body at (100, 0, 100) (flat up to x = 100, then rising 0.5 per meter). From
     (50, 3, 50) straight down: 3.0 with `maxDistance` 5; nothing with `maxDistance` 2; nothing
     pointing up; nothing from (250, 3, 50), outside the grid; nothing from (50, −1, 50), below
     the surface.
-  - [ ] `TerrainCollisionTests.rayAcrossACrease` — the same grid; from (99.5, 1, 50) along
+  - [x] `TerrainCollisionTests.rayAcrossACrease` — the same grid; from (99.5, 1, 50) along
     normalize(1, −1, 0), `maxDistance` 5 → 1.17851 (5√2 / 6) with normal
     (−0.44721, 0.89443, 0). One pass alone would answer 1.41421.
-  - [ ] `LandingGearSuspensionTests.raycastStaticGround` (next to `raycastStaticPlanes`) — a flat
+  - [x] `TerrainCollisionTests.rayThatLandsBeforeACrease` (added at landing) — the same grid;
+    from (99, 0.5, 50) along normalize(1, −1, 0), `maxDistance` 5 → 0.70711 with normal
+    (0, 1, 0). A second pass that looks at the end of the reach instead of the first hit fails.
+  - [x] `TerrainCollisionTests.raySecondPassStaysWithinReach` (added at landing) — the same grid;
+    from (99.5, 1, 50) along normalize(1, −0.005, 0), `maxDistance` 5 → 2.47528 with normal
+    (−0.44721, 0.89443, 0). Without the `min` the second pass looks 200 m away, outside the grid.
+  - [x] `LandingGearSuspensionTests.rayReachesTheContactPatch` (added at landing) — a strut with
+    rest length 1 m and wheel radius 0.5 m on a body of scale 2, so a reach of 3 m, over a plane:
+    attach heights 2.9921875, 2.75, 2.25 and 3.5 m → compressions 0.0078125, 0.25, 0.75 and 0.
+    The suite's other strut has no wheel and scale 1, where the rest length is the reach.
+  - [x] `LandingGearSuspensionTests.raycastStaticGround` (next to `raycastStaticPlanes`) — a flat
     3 × 3 terrain at y = 2 and a static plane at y = 0: from (0, 5, 0) down with `maxDistance`
     10 → 3 (the terrain is nearer); with `maxDistance` 2 → nothing; with the terrain removed
     → 5; with `maxDistance` 4 and no terrain → nothing.
-  - [ ] `GearSuspensionWorldTests.settlesOnFlatTerrainAsOnThePlane` — add a helper
+  - [x] `GearSuspensionWorldTests.settlesOnFlatTerrainAsOnThePlane` — add a helper
     `makeF22OnTerrain(terrain:at:rotation:)` next to `makeF22OnGear`; it differs only in the
     ground body and the start position. A 9 × 9 terrain of samples all 50, body at (0, −50, 0);
     the jet from (3, 2.5, 7); 600 updates of 1/60 s. The assertions of `settlesOnStruts`,
     unchanged: height 1.93 ± 0.02, compressions 0.162, 0.114, 0.114 ± 0.01, pitch −0.45 ± 0.15°,
     no airframe contact (measured: 1.9287, 0.1649, 0.1137, 0.1137, −0.481°, the plane's values
     to four decimals).
-  - [ ] `GearSuspensionWorldTests.holdsOnATenDegreeSlopeWithBrakes` — 33 × 33 samples, height
+  - [x] `GearSuspensionWorldTests.holdsOnATenDegreeSlopeWithBrakes` — 33 × 33 samples, height
     (row − 16) × 100 × tan 10°, body at the origin (the ground rises toward +z). The jet starts
     2.2 m along the slope's normal above the point (30, 30 × tan 10°, 30), pitched 10° nose up
     (`simd_quatf(angle: -10°, axis: X)`), brake 1. After 300 updates it moves less than 1 cm in
     the next 300, pitch 10.2 ± 0.3°, no airframe contact.
-  - [ ] `GearSuspensionWorldTests.rollsDownATenDegreeSlopeWithoutBrakes` — the same with brake
+  - [x] `GearSuspensionWorldTests.rollsDownATenDegreeSlopeWithoutBrakes` — the same with brake
     0: (speed at 10 s − speed at 5 s) / 5 = 1.510 ± 0.03 m/s², which is
     g × (sin 10° − 0.02 × cos 10°): gravity along the slope minus the rolling resistance.
-  - [ ] `GearSuspensionWorldTests.standsAcrossATenDegreeSlope` — the height rises with the
+  - [x] `GearSuspensionWorldTests.standsAcrossATenDegreeSlope` — the height rises with the
     column instead, the jet starts rolled 10° (`simd_quatf(angle: 10°, axis: Z)`), brake 0:
     moves less than 1 cm between 5 s and 10 s (side grip is 0.8 of the load), roll 11.1 ± 0.3°,
     compressions 0.162, 0.143, 0.081 ± 0.01 (the downhill main carries more).
-  - [ ] `GearSuspensionWorldTests.parksOnTheRealTerrain` — the scene's bake at the origin; the
+  - [x] `GearSuspensionWorldTests.parksOnTheRealTerrain` — the scene's bake at the origin; the
     jet from (30, surface + 2.2, 60); 600 updates. The origin is 1.929 ± 0.02 m above the
     surface along the normal, compressions 0.163, 0.116, 0.112 ± 0.01, no airframe contact, and
     it moves less than 1 cm in 600 more updates.
-  - [ ] `GearSuspensionWorldTests.bellyRestOnFlatTerrain` — the flat terrain, gear retracted:
+  - [x] `GearSuspensionWorldTests.bellyRestOnFlatTerrain` — the flat terrain, gear retracted:
     height 1.05 ± 0.05 (measured 1.0445), contacts from "fuselage" only.
 - **Observable completion criteria:** the tests pass and every existing test in
   `LandingGearSuspensionTests` and `GearSuspensionWorldTests` passes unchanged (the plane path's
@@ -1119,8 +1154,10 @@ function raycastStaticGround(from origin, direction, maxDistance_m) -> RayHit or
 - **Edge cases and expected results:**
   - An inverted aircraft → the ray points up, `rayVsPlane` answers nothing, no strut force.
   - An attach point already below the surface → nothing; the airframe contact handles it.
-  - A ray that would cross two creases within its reach → the second pass is not exact. Not
-    reachable with a 2 m ray and 100 m cells.
+  - A ray that crosses two creases within its reach → the second pass is not exact. With 100 m
+    cells a 1.5 m ray can do that only next to a sample, where the creases meet. Measured there on
+    the scene's bake with 20,000 rays tilted by up to 30°: at most 1.2 mm off, and never a hit
+    where there is none or the reverse.
   - A strut over the window's edge → nothing; cannot happen for the jet the window follows.
 
 ### Milestone 5 — The jet lands on the terrain
@@ -1241,6 +1278,7 @@ makeJetAPhysicsAircraft()
 | The jet falls through the ground after flying 400 m | `follow` did not hand the new samples to the body, or did it after `setPosition` in a later tick | `followHandsTheNewBakeToTheCollisionBody`; the line belongs next to the `heightMap` assignment |
 | The ground is hundreds of meters off after flying 1 km | The body is detached, so its position does not shift with the floating origin | In the scene the body must be built with `gameObject: terrainObject` |
 | The gear never touches; the jet rests on its belly with the gear down | `LandingGearSuspension` still calls `raycastStaticPlanes` | `settlesOnFlatTerrainAsOnThePlane` |
+| The jet on its gear bounces for ever, on the flat runway too, and prints `[GearOverload]` at every touchdown | The strut ray's `maxDistance` is shorter than the strut's reach, so the ground is first seen deep in the travel | `rayReachesTheContactPatch`, `settlesOnStruts` |
 | Stack overflow in `generateContacts` | The two-grounds guard is missing | `aPlaneAndATerrainMakeNoContactAndReturn` |
 | "Float value cannot be converted to Int because it is NaN" | The inside-the-grid check comes after the conversion, or is written as "outside, then leave" | `outsideTheGridIsNothing` with NaN |
 | A body never collides with the terrain though it is inside the window | The AABB's top is `maxSampleHeight` without the node's y, or its bottom is `-infinity` | `boxOfTheWindow` |
