@@ -100,8 +100,9 @@ class Aircraft: GameObject {
 
     /// Lowest height the kinematic path lets the aircraft's origin (its node position, not
     /// its lowest point) reach, in meters, in the scene's ORIGINAL frame (before any floating-origin
-    /// shift). nil = no floor. A flat floor, not ground contact: nothing on the CPU knows the
-    /// terrain's height. Only valid for an aircraft that is a direct child of the scene,
+    /// shift). nil = no floor. A flat floor, not ground contact: an aircraft with flight
+    /// physics ignores it and stands on the ground through its colliders and its landing gear.
+    /// Only valid for an aircraft that is a direct child of the scene,
     /// because the clamp compares it with the stored (parent-relative) position.
     var kinematicFloorHeightInOriginalFrame: Float? = nil
 

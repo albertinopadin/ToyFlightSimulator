@@ -22,11 +22,11 @@ final class FlightboxWithTerrain: GameScene {
     var capsule = CapsuleObject()
     let pointLight = PointLightObject()
     
-    let jet = F22()
+    let jet = F22_CGTrader()
     
     /// The bodies of this scene and nothing else: every scene that simulates has its own world.
-    /// With the procedural terrain it holds the terrain's body and the test spheres. With the
-    /// image terrain it stays empty. The jet has no body yet and still moves kinematically.
+    /// With the procedural terrain it holds the terrain's body, the jet's and the test spheres'.
+    /// With the image terrain it stays empty, and the jet moves kinematically.
     let physicsWorld = PhysicsWorld(updateType: .HeckerVerlet)
     /// The bodies `buildScene` collects while it builds. They are handed to `physicsWorld` in
     /// one call at its end.
@@ -65,7 +65,9 @@ final class FlightboxWithTerrain: GameScene {
     ///
     /// Sphere contacts have no friction, so after landing the spheres do not stop: the ground
     /// there slopes 2.1 to 2.8 degrees toward the jet, and they slide down it with 0.37 to
-    /// 0.47 m/s2.
+    /// 0.47 m/s2. If the jet is still parked after about 17 s, the 4 m sphere meets its nose at
+    /// 4 m/s and the 5 m sphere its right wing a little later. The console reports both. The jet
+    /// has 300 times the mass of a sphere and stays where it is.
     private func addDropTestSpheres(terrainBody: TerrainRigidBody, aheadOfX startX: Float, aheadOfZ startZ: Float) {
         for sphereIdx in 0..<5 {
             let radius = Float(1 + sphereIdx)
@@ -87,6 +89,43 @@ final class FlightboxWithTerrain: GameScene {
             }
         }
     }
+    
+    /// Gives the jet what `FlightboxWithPhysics.applyAircraftSwap` gives the same aircraft: a
+    /// flight model, a body with the F-22's colliders, and landing gear. From then on the jet
+    /// flies by forces and torques inside the physics step and stands on its wheels, and
+    /// `Aircraft.doUpdate` no longer moves it.
+    ///
+    /// Call it before `physicsWorld.setEntities(entities)`: the body only joins `entities` here.
+    private func makeJetAPhysicsAircraft() {
+        // Mass and inertia come from the flight model. `Aircraft` copies them into the body
+        // whichever of the two is set first.
+        jet.flightModel = F22SimpleFlightModel()
+        // `RigidBody.init` makes this body `jet.rigidBody`, and `Aircraft` then installs the
+        // force hook that runs the flight model, the attitude controller and the gear.
+        let jetBody = RigidBody(gameObject: jet)
+        jetBody.colliders = AircraftColliderSpec.spec(for: .f22_cgtrader)
+        jetBody.restitution = 0.2
+        jet.gearSuspension = LandingGearSuspension(struts: AircraftLandingGearSpec.spec(for: .f22_cgtrader))
+        // Console lines: [Touchdown], [Liftoff] and [GearOverload] from the gear, [CRASH] and
+        // [Scrape] when a part of the airframe touches something.
+        let reporter = TouchdownReporter(bodyLabel: jet.getName())
+        jet.gearSuspension?.onLandingGearEvent = { event in
+            reporter.report(event)
+        }
+        // `other` is the body the jet touched, not the jet. The closing velocity needs both, at
+        // the contact point: the terrain never moves, so its velocity alone would make every
+        // crash a scrape at 0 m/s. Weak, because the jet owns the body that owns this closure.
+        jetBody.onContact = { [weak jet] contact, other in
+            guard let jet, let body = jet.rigidBody else { return }
+            let closingVelocity = body.stepStartVelocity(atWorldPoint: contact.point) -
+                                  other.stepStartVelocity(atWorldPoint: contact.point)
+            reporter.reportAirframeContact(contact,
+                                           preImpactRelativeVelocity: closingVelocity,
+                                           isGearDown: jet.isGearDown,
+                                           against: other)
+        }
+        entities.append(jetBody)
+    }
 
     override func buildScene() {
         addTerrain(heightSource: terrainHeightSource)
@@ -107,8 +146,9 @@ final class FlightboxWithTerrain: GameScene {
                 // Procedural heights lie between -heightAmplitude and +heightAmplitude. The
                 // floor is at the lowest ground there can be: a floor at 0 would stop the jet in
                 // mid-air above every valley. This jet height, 200 m above the highest ground
-                // there can be, is only the fallback for a terrain without a collision body. The
-                // start near the ground is set below, when the height of the ground is known.
+                // there can be, and the floor are only the fallback for a terrain without a
+                // collision body: the jet then has no body either and moves kinematically. The
+                // start on the ground is set below, when the height of the ground is known.
                 jetHeight = (params.heightAmplitude + 200).toFloat()
                 kinematicFloorHeightInOriginalFrame = -params.heightAmplitude.toFloat()
                 // The direction the sun had when the jet started at the fallback height and the
@@ -121,16 +161,21 @@ final class FlightboxWithTerrain: GameScene {
                     break
                 }
                 
-                // A place in a valley, inside one drawn triangle that slopes 0.64 degrees. With
-                // the default parameters the ground there is at -172.39 m, and the jet starts
-                // 15 m above it, in view of the spheres.
+                // A place in a valley, inside one drawn triangle that slopes 0.64 degrees. All
+                // three wheels stand on that triangle, and the slope is below the 1.15 degrees
+                // that rolling resistance holds without brakes, so the parked jet does not roll.
+                // With the default parameters the ground there is at -172.39 m.
                 let startX: Float = 30
                 let startZ: Float = 60
                 if let groundUnderStart = terrainBody.surfaceUnder(worldX: startX, worldZ: startZ) {
                     jetX = startX
                     jetZ = startZ
-                    jetHeight = groundUnderStart.height + 15
+                    // The wheels reach 2.05 m below the jet's origin, so the jet drops 0.15 m
+                    // onto its gear and settles with its origin 1.93 m above the ground.
+                    jetHeight = groundUnderStart.height + 2.2
+                    makeJetAPhysicsAircraft()
                 }
+                
                 addDropTestSpheres(terrainBody: terrainBody, aheadOfX: startX, aheadOfZ: startZ)
                 
             case .heightMapImage:
@@ -143,9 +188,10 @@ final class FlightboxWithTerrain: GameScene {
         }
 
         jet.setPosition(jetX, jetHeight, jetZ)
-        // The floor is not ground contact. The procedural terrain has a collision body, but the
-        // jet has none, so the jet can still fly through a hill. The floor only keeps it from
-        // falling forever.
+        // Only a jet without a body uses the floor (`Aircraft.doUpdate`, the kinematic path):
+        // the image source, or the fallback above. It is not ground contact, and such a jet can
+        // fly through a hill. The floor only keeps it from falling forever. A jet with a body
+        // ignores it: the terrain's body and the landing gear hold it up.
         jet.kinematicFloorHeightInOriginalFrame = kinematicFloorHeightInOriginalFrame
         addChild(jet)
         let jetPos = jet.getPosition()
@@ -157,8 +203,8 @@ final class FlightboxWithTerrain: GameScene {
         setupDefaultSky()
         
         // The position only places the sun node and its visible marker, sunBall. It does not aim
-        // the light. It cannot any more: the jet starts at about -157 m, so this position is at
-        // y = -57, below height 0. A direction read from it would point down, the light would
+        // the light. It cannot any more: the jet starts at about -170 m, so this position is at
+        // y = -70, below height 0. A direction read from it would point down, the light would
         // come from under the ground, and the terrain would get ambient light only.
         sun.setPosition(0, jetPos.y + 100, 4)
         // Explicit direction: the sun node then shifts with the floating origin like any other
@@ -240,8 +286,9 @@ final class FlightboxWithTerrain: GameScene {
         // the camera is parented to the jet, and on the tick after a shift it is still about
         // 1 km off until the jet has updated.
         //
-        // The jet moves later in this tick, in its own doUpdate, so the focus is one tick
-        // old. That is a few meters at most, against a threshold of 400 m.
+        // The jet moves later in this tick (with a body in the physics step below, without one
+        // in its own doUpdate), so the focus is one tick old. That is a few meters at most,
+        // against a threshold of 400 m.
         //
         // The offset is read once, so the focus and the position `follow` stores are computed
         // from the same value.

@@ -721,7 +721,7 @@ struct GearSuspensionWorldTests {
         #expect(!airframeTouched)
     }
 
-    @Test("the jet parks on the terrain the scene draws, at the start point Milestone 5 will use")
+    @Test("the jet parks on the terrain the scene draws, at the scene's start point")
     func parksOnTheRealTerrain() throws {
         // (30, 60) is inside one triangle with a slope of 0.64°, below the
         // 1.15° that rolling resistance (0.02 of the load) holds without
@@ -763,5 +763,47 @@ struct GearSuspensionWorldTests {
         #expect(abs(body.getPosition().y - 1.05) <= 0.05)
         #expect(contactNames == ["fuselage"])
         #expect(!rig.suspension.weightOnWheels)
+    }
+
+    @Test("gear up into a 10° hillside at 60 m/s: the fuselage's own closing speed says crash, and the jet stays above the ground")
+    func hillsideArrivalIsACrash() throws {
+        // Level flight toward rising ground, 5 m above it. The speed into the slope is
+        // 60 · sin 10° = 10.4 m/s, plus what gravity adds on the way down (about 2 m/s).
+        let terrain = makeTenDegreeSlope(risingAlongZ: true)
+        let (world, body, rig) = makeF22OnTerrain(terrain: terrain, at: [30, 30 * tan(Self.slopeAngle) + 5, 30])
+        rig.gearDeployed = false
+        body.velocity = [0, 0, 60]
+
+        var firstContact: (part: String, hitTheTerrain: Bool, closingSpeed: Float, speedFromTheTerrainAlone: Float)?
+        body.onContact = { [unowned body] contact, other in
+            guard firstContact == nil else { return }
+            let velocityOfTheJet = body.stepStartVelocity(atWorldPoint: contact.point)
+            let velocityOfTheTerrain = other.stepStartVelocity(atWorldPoint: contact.point)
+            firstContact = (contact.colliderNameA ?? "?",
+                            other === terrain,
+                            AirframeContactClassifier.normalSpeed(contactNormal: contact.normal,
+                                                                  preImpactVelocity: velocityOfTheJet - velocityOfTheTerrain),
+                            AirframeContactClassifier.normalSpeed(contactNormal: contact.normal,
+                                                                  preImpactVelocity: velocityOfTheTerrain))
+        }
+
+        // There is no continuous collision detection: at 60 m/s the jet moves 0.5 m per substep.
+        var lowestHeightAlongNormal: Float = .infinity
+        for _ in 0..<180 {   // 3 s
+            world.update(deltaTime: Self.dt)
+            let position = body.getPosition()
+            let ground = try #require(terrain.surfaceUnder(worldX: position.x, worldZ: position.z))
+            lowestHeightAlongNormal = min(lowestHeightAlongNormal, (position.y - ground.height) * ground.normal.y)
+        }
+
+        let first = try #require(firstContact)
+        #expect(first.part == "fuselage")
+        #expect(first.hitTheTerrain)
+        #expect(abs(first.closingSpeed - 12.4) <= 0.5)
+        #expect(AirframeContactClassifier.classification(forNormalSpeed: first.closingSpeed) == .impact)
+        // onContact's second argument is the OTHER body. The terrain never moves, so a handler
+        // that reads the velocity of that body alone calls every crash a scrape at 0 m/s.
+        #expect(first.speedFromTheTerrainAlone == 0)
+        #expect(lowestHeightAlongNormal > 0.5, "the origin came within \(lowestHeightAlongNormal) m of the ground")
     }
 }
