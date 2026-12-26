@@ -5,7 +5,7 @@
 (rules 1, 2, 4 and 5 and its "Limit" paragraph) and section 2.2 step 8. The terrain it collides
 with is the one built by `plans/claude/procedural_terrain_generation_2026-11-22.md`
 (Milestones 2 to 4: the bake, the height texture and `TerrainObject.follow`).
-**Status:** in progress (Milestones 1 to 4 landed)
+**Status:** complete (Milestones 1 to 5 landed); two in-app checks of Milestone 5 are open
 **Related plans:** `plans/claude/procedural_terrain_generation_2026-11-22.md` (it lists ground
 contact under "Not in scope" and names this as the later plan);
 `plans/claude/compound_rigid_bodies_implementation_plan_simplified.md` (the narrow phase, the
@@ -23,6 +23,22 @@ plane path and the gear struts that this plan extends).
 
 ## Changelog
 
+- **2026-12-25** — Milestone 5 landed (4af4531), written by the owner and reviewed by the agent. The
+  review found one defect: the `onContact` handler gave the reporter `body.stepStartVelocity`,
+  where `body` was the handler's second argument, the other body. The terrain never moves, so
+  every crash was a `[Scrape]` at 0 m/s. The owner approved the fix (the closing velocity at the
+  contact point, as in `applyAircraftSwap`). The agent added comments, five tests (listed in the
+  milestone; the plan had none) and the changes to `CLAUDE.md` and `.claude/rules/physics.md`. The
+  milestone now matches the code: the kinematic floor keeps its value of −`heightAmplitude`,
+  because the fallback without a terrain body still needs it and a jet with a body ignores it.
+  One effect the plan missed is added: the test spheres slide into the parked jet. Run, in copies
+  of the project: the whole macOS suite, one test at a time (658 Swift Testing tests in 83 suites
+  and 20 XCTest tests, no failure); six one-line changes to the wiring, each caught by at least one
+  new test; the iOS build; and the app with scripted flights (parked for 45 s, into a hillside with
+  the old and the new handler, gear up, 3 km away and down again, a take-off, a scene reset, the
+  image source). Metal API validation logs nothing for the parked jet, the reset and the image
+  source. Not run: tvOS (the scheme does not build), a landing on a hillside, the frame rate
+  against the one before, and flying by hand.
 - **2026-12-24** — Milestone 4 landed (1d928ba), written by the owner and reviewed by the agent. The
   review found one defect: the suspension passed `strut.restLength` as the ray's `maxDistance`,
   not `strut.reach * pose.uniformScale`. The ground was then first seen one wheel radius into the
@@ -299,7 +315,8 @@ as B. No allocation on the per-substep path.
   (Milestone 3), then the jet as a physics aircraft (Milestone 5).
 - Tests: new `ToyFlightSimulatorTests/Physics/TerrainHeightFieldTests.swift` and
   `TerrainCollisionTests.swift`; additions to `LandingGearSuspensionTests.swift`,
-  `GearSuspensionWorldTests.swift` and `GameObjects/TerrainHeightTextureTests.swift`.
+  `GearSuspensionWorldTests.swift` and `GameObjects/TerrainHeightTextureTests.swift`; new
+  `Scenes/FlightboxWithTerrainTests.swift` (Milestone 5).
 - Thread: everything here runs on the UpdateThread. The render thread reads none of it.
 - Not touched: the shaders, the pipelines, `DrawManager`, `SceneManager`, `FloatingOrigin`, the
   solvers, `HeckerCollisionResponse`, the broad phase, and every other scene.
@@ -515,6 +532,15 @@ named so that they can be found while it lasts.
   ray with bisection (`probe/`), seed 7, starts 0.05 to 1.5 m above the ground and within 1.06 m of a sample
   on each axis. The plane comparison hashes position, velocity and angular velocity after every
   substep, for five starts at three attitudes. `clone/` is the copy of the project.
+
+- **Landing of Milestone 5** (2026-12-25, `/private/tmp/claude-501/s/173145098158/scratchpad/`):
+  `clone/` is a copy of the project that starts in `FlightboxWithTerrain`. `TFS_MODE` selects a
+  scripted flight and `TFS_CONTACT` the old or the new handler (`instrument.py` has most of it), and
+  the scene prints the jet's height, compressions and speed once every 60 ticks. The hillside flight
+  starts 200 m from the steepest ground within 2 km (31.8°) at 100 m/s. `tclone/` with
+  `mutate_scene.py` holds the six changes to the wiring: the handler as first written, the origin's
+  velocity in place of the contact point's, the body not in the world, no flight model, no gear, a
+  start at + 15 m. `final_fixed/` is the tree of the commit, for the suite and the iOS build.
 
 ## Milestones
 
@@ -1160,7 +1186,7 @@ function raycastStaticGround(from origin, direction, maxDistance_m) -> RayHit or
     where there is none or the reverse.
   - A strut over the window's edge → nothing; cannot happen for the jet the window follows.
 
-### Milestone 5 — The jet lands on the terrain
+### Milestone 5 — The jet lands on the terrain ✅ (landed 2026-12-25, 4af4531)
 
 - **Learning objective:** assemble a physics aircraft outside `applyAircraftSwap`, and check
   the whole chain in the app: samples, triangles, probes, rays, struts.
@@ -1172,10 +1198,10 @@ function raycastStaticGround(from origin, direction, maxDistance_m) -> RayHit or
     case. It must run before the final `physicsWorld.setEntities(entities)`.
   - The gear is down at launch: `F22AnimationConfig` creates the landing-gear layer with
     `initialState: .active`, which is what `Aircraft.isGearDown` reads. Nothing to add.
-  - In the `.procedural` case: `jetHeight` changes from "+ 15" to "+ 2.2", and the
-    `kinematicFloorHeightInOriginalFrame` value becomes nil there (make the local constant
-    optional). The property on `Aircraft` and `heightAtOrAboveKinematicFloor` stay; the image
-    case still uses them.
+  - In the `.procedural` case: `jetHeight` changes from "+ 15" to "+ 2.2". The
+    `kinematicFloorHeightInOriginalFrame` value stays −`heightAmplitude`: a jet with a body
+    ignores the floor, and the fallback for a terrain without a body still needs it. The image
+    case uses the floor as before.
   - The comment above `jet.kinematicFloorHeightInOriginalFrame = …` ("The floor is not ground
     contact…") now describes the image source only; reword it.
 - **Algorithm:**
@@ -1193,15 +1219,16 @@ function makeJetAPhysicsAircraft()
     jetBody.restitution = 0.2
     jet.gearSuspension = engine: LandingGearSuspension(struts: AircraftLandingGearSpec.spec(for: .f22_cgtrader))
     // Console lines for touchdowns and airframe contacts: the two closures of
-    // applyAircraftSwap (lines 303-318), with jet in place of playerAircraft.
+    // applyAircraftSwap (lines 303-318), with jet in place of playerAircraft. onContact's second
+    // argument is the OTHER body: the reporter needs the jet's velocity at the contact point
+    // minus the other body's there. The other body's velocity alone is always 0 for the terrain.
     reporter = engine: TouchdownReporter(bodyLabel: jet.getName())
     jet.gearSuspension.onLandingGearEvent = report the event with reporter
     jetBody.onContact = report the contact with reporter, capturing jet weakly
     entities.append(jetBody)
 
-// buildScene, .procedural case (replaces Milestone 3's two lines for the height and the floor)
+// buildScene, .procedural case (replaces Milestone 3's line for the height)
 jetHeight = groundUnderStart.height_m + 2.2      // the wheels first touch at 2.05 m: a 0.15 m drop onto the gear
-kinematicFloorHeightInOriginalFrame = nothing    // the physics path does not use the floor
 makeJetAPhysicsAircraft()
 ```
 
@@ -1209,31 +1236,55 @@ makeJetAPhysicsAircraft()
   `playerAircraftType = .f22_cgtrader` after `addChild(jet)`. That turns on the HUD tapes and
   the X-key collider overlay, whose cyan strut lines show the wheels' contact points.
 
-- **Tests:** none new. The logic is covered by Milestones 2 and 4; this milestone is wiring
-  that needs Metal. Run the whole suite and the iOS build.
+- **Tests** (the plan had none, because this milestone is wiring that needs Metal; all five were
+  added at landing). The first four are app-hosted, in the new
+  `ToyFlightSimulatorTests/Scenes/FlightboxWithTerrainTests.swift`, and build the real scene. That
+  is safe because the test bundle has its own copy of `SceneManager` and the other managers. Run
+  the whole suite and the iOS build too.
+  - [x] `jetStartsAsAPhysicsAircraft` — one body in the world with the F-22's colliders, the flight
+    model's mass and a finite inertia; three struts, gear down; at (30, ground + 2.2, 60).
+  - [x] `jetSettlesOnItsWheelsAndStays` — 10 s of the scene's own `update()`: 1.929 ± 0.02 m above
+    the surface along the normal, compressions 0.163, 0.116, 0.112 ± 0.01, no airframe contact,
+    less than 1 cm of movement in the last 5 s.
+  - [x] `jetStandsOnTheGroundAfterARecentre` — the jet is put down at (970, ground + 2.2, 530),
+    where the slope is 0.57°. The centre moves to sample (8, 4) and the jet stands as above.
+  - [x] `airframeContactIsClassifiedByTheClosingSpeed` — the console line for four contacts: 5 m/s
+    and 1 m/s onto the terrain, a wing that strikes it by rotation alone (6 m/s), and a sphere
+    that rolls into the parked jet at 4 m/s.
+  - [x] `GearSuspensionWorldTests.hillsideArrivalIsACrash` (Metal-free) — gear up at 60 m/s into
+    the 10° slope: the fuselage closes at 12.4 ± 0.5 m/s, an impact, and the origin stays more
+    than 0.5 m above the ground.
 - **Observable completion criteria** (scene "FlightboxWithTerrain", renderer
   `TiledMSAATessellated`):
-  - [ ] At launch the jet drops 0.15 m onto its wheels and stays. The console prints one
-    `[Touchdown] F-22_CGTrader sink 1.6… m/s` line and no `[CRASH]` or `[Scrape]`. The wheels
-    are on the drawn ground, with no gap and no sinking.
-  - [ ] It does not creep: the slope there is 0.64° and rolling resistance holds up to 1.15°.
+  - [x] At launch the jet drops 0.15 m onto its wheels and stays. The console prints one
+    `[Touchdown] F-22_CGTrader sink 1.6… m/s` line (1.63 measured) and no `[CRASH]` or `[Scrape]`
+    until the test spheres arrive (see the edge cases). The wheels are on the drawn ground, with
+    no gap and no sinking.
+  - [x] It does not creep: the slope there is 0.64° and rolling resistance holds up to 1.15°.
+    Measured: at most 1 mm in 45 s.
   - [ ] Throttle up, take off, and land on a hillside: a `[Touchdown]` line, and the jet stands
     tilted with the slope. Without the brake (B) it rolls when the slope along its rolling
     direction is steeper than about 1.15° (rolling resistance is 0.02 of the load). With the
     brake held it stays on slopes up to about 20° (prototype: it holds at 20° nose uphill and
-    nose downhill, and slides at 22° nose downhill).
-  - [ ] Fly into a hillside: `[CRASH] F-22_CGTrader.fuselage hit Terrain at … m/s`, and the jet
-    does not pass through.
-  - [ ] Gear up (G) on the ground: the jet drops onto its fuselage (`hit Terrain` lines) and
+    nose downhill, and slides at 22° nose downhill). At landing only a scripted take-off was run:
+    straight ahead the jet hits a test sphere and touches the rising ground with its fuselage
+    before it is airborne.
+  - [x] Fly into a hillside: `[CRASH] F-22_CGTrader.fuselage hit Terrain at … m/s`, and the jet
+    does not pass through. Measured at 100 m/s into a 32° slope: 60.23 m/s.
+  - [x] Gear up (G) on the ground: the jet drops onto its fuselage (`hit Terrain` lines) and
     slides downhill, because airframe contacts have no friction.
-  - [ ] Fly 3 km (several recentres and floating-origin shifts) and land again: the wheels are
-    on the ground there too.
-  - [ ] The stats overlay (Y) shows the same frame rate as before this plan.
-  - [ ] After landing: update `CLAUDE.md` (the scene and floating-origin paragraphs that describe
+  - [x] Fly 3 km (several recentres and floating-origin shifts) and land again: the wheels are
+    on the ground there too. Checked by moving the jet with code and putting it down 2.2 m above
+    the ground: 1.9287 m along the normal, as at the start.
+  - [ ] The stats overlay (Y) shows the same frame rate as before this plan. Not compared.
+  - [x] After landing: update `CLAUDE.md` (the scene and floating-origin paragraphs that describe
     the kinematic floor and say only `FlightboxWithPhysics` has physics) and
     `.claude/rules/physics.md` (the terrain body, `raycastStaticGround`).
 - **Edge cases and expected results:**
   - The image source → the jet stays kinematic at 100 m with its floor at 0; no body is made.
+  - The jet stays parked → after about 17 s the 4 m test sphere slides into its nose at 4.06 m/s and
+    the 5 m one into its right wing at 2.50 m/s, two `[CRASH]` lines. The jet moves by less than
+    1 mm. (In Milestone 3 the spheres passed under the hovering jet, which had no body.)
   - The jet flies below the terrain's edge (more than 6.4 km from the centre cannot happen: the
     window follows it).
   - A wheel in a different triangle from the other two (at a sample point, where up to eight
@@ -1279,6 +1330,7 @@ makeJetAPhysicsAircraft()
 | The ground is hundreds of meters off after flying 1 km | The body is detached, so its position does not shift with the floating origin | In the scene the body must be built with `gameObject: terrainObject` |
 | The gear never touches; the jet rests on its belly with the gear down | `LandingGearSuspension` still calls `raycastStaticPlanes` | `settlesOnFlatTerrainAsOnThePlane` |
 | The jet on its gear bounces for ever, on the flat runway too, and prints `[GearOverload]` at every touchdown | The strut ray's `maxDistance` is shorter than the strut's reach, so the ground is first seen deep in the travel | `rayReachesTheContactPatch`, `settlesOnStruts` |
+| Every crash into the terrain prints as `[Scrape]` at 0.00 m/s | The `onContact` handler reads the velocity of its second argument, the other body, and not the closing velocity | `airframeContactIsClassifiedByTheClosingSpeed` |
 | Stack overflow in `generateContacts` | The two-grounds guard is missing | `aPlaneAndATerrainMakeNoContactAndReturn` |
 | "Float value cannot be converted to Int because it is NaN" | The inside-the-grid check comes after the conversion, or is written as "outside, then leave" | `outsideTheGridIsNothing` with NaN |
 | A body never collides with the terrain though it is inside the window | The AABB's top is `maxSampleHeight` without the node's y, or its bottom is `-infinity` | `boxOfTheWindow` |
@@ -1347,15 +1399,15 @@ out.
 ## Owner decisions
 
 1. **The scene's aircraft.** `F22_CGTrader` (recommended: colliders and gear) or keep `F22()`,
-   which would collide as a 2 m sphere with no gear.
+   which would collide as a 2 m sphere with no gear. Decided 2026-12-25: `F22_CGTrader`.
 2. **The start.** Parked at (30, ground + 2.2, 60) (recommended: the gear contact is visible at
-   launch) or the current air start 200 m above the highest ground.
+   launch) or the current air start 200 m above the highest ground. Decided 2026-12-25: parked.
 3. **`maxTessellation: 4` for the procedural terrain.** It removes the known mismatch near
    height 0 by keeping the drawn surface at factor 4 unless the camera is within 1 m of a patch
    edge's midpoint. It is one argument in `makeProceduralTerrain`, and it changes drawing.
 4. **A capsule's middle.** Leave it as a known limit (this plan), or plan fidelity step 1 now.
 5. **`playerAircraft` in this scene.** Two lines in Milestone 5 turn on the HUD and the X-key
-   overlay.
+   overlay. Open: not set when Milestone 5 landed.
 6. **The split measurement.** Decided 2026-12-13: kept as
    `debugging/claude/terrain_tessellator_split_2026-12-13.swift`.
 
